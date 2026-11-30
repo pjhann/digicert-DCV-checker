@@ -12,9 +12,12 @@ API documentation: <https://dev.digicert.com/certcentral-apis/>
 
 ## Run
 
+Copy `.env.example` to `.env` and set `DIGICERT_API_KEY`, then:
+
 ```bash
-docker build -t dcv-checker .
-docker run --rm -p 127.0.0.1:8000:8000 dcv-checker
+docker compose up -d --build
 ```
+
+The app listens on <http://127.0.0.1:8000>. Stop it with `docker compose down`.
 
 Development setup and checks are in [AGENTS.md](AGENTS.md).

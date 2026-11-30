@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      # Localhost only: the app has no login.
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - logs:/app/logs
+    restart: unless-stopped
+
+volumes:
+  logs:

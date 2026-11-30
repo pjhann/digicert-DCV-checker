@@ -1,0 +1,64 @@
+# DigiCert DCV checker
+
+A small Python (3.12+) web app that runs in a Docker container. Requirements:
+
+- Check domain validation through DigiCert's CertCentral API every two days.
+- Resubmit expired domains using the persistent DCV method.
+
+API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint
+names and fields there; don't guess them. The check and resubmission logic is
+not implemented yet.
+
+## Layout
+
+- `src/dcv_checker/`: application code (Flask app factory in `web.py`)
+- `tests/`: pytest tests
+- `factory/`, `.claude/`: the software factory
+
+## Rules
+
+- The API key comes from the `DIGICERT_API_KEY` environment variable. Never
+  commit, log or display it, or any real domain list or account data.
+- Tests and dev runs by agents never call the real CertCentral API; mock it.
+
+## Setup and commands
+
+Development is on Windows with Git Bash. In a fresh checkout:
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -e ".[dev]"
+```
+
+No env file is needed for tests or the skeleton app.
+
+Dev server on a given port:
+
+```bash
+.venv/Scripts/python -m flask --app dcv_checker.web:create_app run --port <port>
+```
+
+Validation (same as `factory/checks.sh`):
+
+```bash
+.venv/Scripts/python -m ruff check .
+.venv/Scripts/python -m ruff format --check .
+.venv/Scripts/python -m pytest -q
+```
+
+## Software factory
+
+`/factory run` builds every open GitHub issue labeled `factory` through
+intake → spec → build → gate → review → approve, one PR per issue. State is in
+`factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
+`factory/checks.sh`. Dashboard:
+`cd factory && python -m http.server --bind 127.0.0.1`, then open
+http://localhost:8000/dashboard.html.
+
+Each job works in its own git worktree, a full checkout of the repo at
+`.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't
+read `.gitignore` sees those copies too; exclude `.worktrees/` in its config.
+
+The scripts in `factory/bin/` are a Windows port of
+[software-factory-claude-code-v2](https://github.com/zazencodes/zazencodes-season-3/tree/main/src/software-factory-claude-code-v2)
+(GPLv3). They no longer run on Linux or macOS. Intake runs on Sonnet.

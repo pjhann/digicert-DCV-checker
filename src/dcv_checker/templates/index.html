@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DCV checker</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+    .card { border: 1px solid #ccc; border-radius: 6px; padding: 1rem; margin-top: 1.5rem; }
+    .message { padding: 0.75rem; background: #eef4ff; border-radius: 6px; }
+    .error { color: #a40000; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid #eee; }
+  </style>
+</head>
+<body>
+  <h1>DigiCert DCV checker</h1>
+  {% for message in get_flashed_messages() %}
+  <p class="message" role="status">{{ message }}</p>
+  {% endfor %}
+  <p>API URL: <code>{{ api_url }}</code></p>
+  <p>API key: {{ "set" if key_set else "not set" }}</p>
+  <form method="post" action="{{ url_for('check') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Check now</button>
+  </form>
+
+  <section class="card">
+    <h2>Recent API calls</h2>
+    {% if entries %}
+    <table>
+      <thead>
+        <tr><th>Time (UTC)</th><th>Operation</th><th>HTTP status</th><th>Result</th></tr>
+      </thead>
+      <tbody>
+        {% for entry in entries %}
+        <tr>
+          <td>{{ entry.time }}</td>
+          <td>{{ entry.operation }}</td>
+          <td>{{ entry.status if entry.status is not none else "-" }}</td>
+          {% if entry.outcome == "ok" %}
+          <td>ok: {{ entry.checked }} checked, {{ entry.expired }} expired</td>
+          {% else %}
+          <td class="error">error: {{ entry.error }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>No API calls yet</p>
+    {% endif %}
+  </section>
+</body>
+</html>

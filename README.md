@@ -4,8 +4,9 @@ A small Python web app that runs in Docker. Every two days it checks domain
 validation through DigiCert's CertCentral API and resubmits expired domains
 with the persistent DCV method.
 
-**Status:** skeleton only. The app serves `/health`; checking and resubmission
-are not implemented yet.
+**Status:** the page at `/` runs a read-only domain validation check on demand
+("Check now") and shows recent API calls from the log (`logs/api.log`).
+Resubmission and the two-day schedule are not implemented yet.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 

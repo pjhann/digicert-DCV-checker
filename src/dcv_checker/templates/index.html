@@ -6,11 +6,13 @@
   <title>DCV checker</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
-    .card { border: 1px solid #ccc; border-radius: 6px; padding: 1rem; margin-top: 1.5rem; }
+    .card { border: 1px solid #ccc; border-radius: 6px; padding: 0.75rem; margin-top: 1.5rem; }
+    .card h2 { margin-top: 0; }
+    .scroll { overflow-x: auto; }
     .message { padding: 0.75rem; background: #eef4ff; border-radius: 6px; }
     .error { color: #a40000; }
     table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 0.25rem 0.5rem; border-bottom: 1px solid #eee; }
+    th, td { text-align: left; padding: 0.25rem 0.3rem; border-bottom: 1px solid #eee; }
   </style>
 </head>
 <body>
@@ -28,14 +30,15 @@
   <section class="card">
     <h2>Recent API calls</h2>
     {% if entries %}
+    <div class="scroll" tabindex="0" role="region" aria-label="Recent API calls table">
     <table>
       <thead>
-        <tr><th>Time (UTC)</th><th>Operation</th><th>HTTP status</th><th>Result</th></tr>
+        <tr><th>Time (UTC)</th><th>Operation</th><th>HTTP</th><th>Result</th></tr>
       </thead>
       <tbody>
         {% for entry in entries %}
         <tr>
-          <td>{{ entry.time }}</td>
+          <td>{{ entry.time[:19] | replace("T", " ") }}</td>
           <td>{{ entry.operation }}</td>
           <td>{{ entry.status if entry.status is not none else "-" }}</td>
           {% if entry.outcome == "ok" %}
@@ -47,6 +50,7 @@
         {% endfor %}
       </tbody>
     </table>
+    </div>
     {% else %}
     <p>No API calls yet</p>
     {% endif %}

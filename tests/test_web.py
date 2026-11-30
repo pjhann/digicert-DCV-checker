@@ -1,5 +1,6 @@
 import io
 import json
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 
@@ -55,8 +56,8 @@ def domain(ov_status="valid", ev_status="valid"):
     return {"id": 1, "dcv_expiration": {"ov_status": ov_status, "ev_status": ev_status}}
 
 
-def test_health():
-    response = create_app().test_client().get("/health")
+def test_health(log_file):
+    response = create_app({"DCV_LOG_FILE": str(log_file)}).test_client().get("/health")
 
     assert response.status_code == 200
     assert response.get_json() == {"status": "ok"}
@@ -160,6 +161,10 @@ def wrong_shape(request):
     return FakeResponse(b'{"domains": "nope"}')
 
 
+def truncated(request):
+    raise IncompleteRead(b"")
+
+
 @pytest.mark.parametrize(
     ("handler", "status", "message"),
     [
@@ -169,6 +174,7 @@ def wrong_shape(request):
         (raise_url_error, None, "Could not reach CertCentral"),
         (bad_json, 200, "CertCentral returned an unexpected response"),
         (wrong_shape, 200, "CertCentral returned an unexpected response"),
+        (truncated, None, "CertCentral returned an unexpected response"),
     ],
 )
 def test_check_errors_are_logged(log_file, calls, handler, status, message):
@@ -187,4 +193,28 @@ def test_check_errors_are_logged(log_file, calls, handler, status, message):
     html = client.get("/").get_data(as_text=True)
     assert message in html
     assert KEY not in html
+    assert KEY not in log_file.read_text()
+
+
+@pytest.mark.parametrize(
+    ("url", "key"),
+    [
+        ("www.example.invalid/services/v2", KEY),
+        ("http://127.0.0.1:abc", KEY),
+        ("http://127.0.0.1:9", KEY + "\r"),
+        ("http://127.0.0.1:9", KEY + "€"),
+    ],
+)
+def test_check_invalid_url_or_key_is_logged(log_file, url, key):
+    # Real urlopen: these fail in URL or header validation, before any connection.
+    app = create_app(
+        {"DIGICERT_API_KEY": key, "DIGICERT_API_URL": url, "DCV_LOG_FILE": str(log_file)}
+    )
+    client = app.test_client()
+
+    assert post_check(app, client).status_code == 303
+    [entry] = log_entries(log_file)
+    assert (entry["status"], entry["outcome"]) == (None, "error")
+    assert entry["error"] == "API URL or API key is not valid"
+    assert KEY not in client.get("/").get_data(as_text=True)
     assert KEY not in log_file.read_text()

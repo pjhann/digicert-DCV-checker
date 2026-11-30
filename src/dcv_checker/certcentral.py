@@ -1,6 +1,7 @@
 """Read-only CertCentral client: counts domains and expired validations."""
 
 import json
+from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -22,8 +23,11 @@ def _get_page(base_url: str, api_key: str, offset: int) -> tuple[dict, int]:
     query = urlencode(
         {"filters[include_validation_reuse_status]": "true", "limit": PAGE_LIMIT, "offset": offset}
     )
-    request = Request(f"{base_url.rstrip('/')}/domain?{query}", headers={"X-DC-DEVKEY": api_key})
+    status = None
     try:
+        request = Request(f"{base_url.rstrip('/')}/domain?{query}")
+        # Unredirected: a redirect to another host must not receive the key.
+        request.add_unredirected_header("X-DC-DEVKEY", api_key)
         with urlopen(request, timeout=TIMEOUT) as response:
             status = response.status
             data = json.load(response)
@@ -31,10 +35,15 @@ def _get_page(base_url: str, api_key: str, offset: int) -> tuple[dict, int]:
         if error.code in (401, 403):
             raise CheckError("CertCentral rejected the API key", error.code) from None
         raise CheckError("CertCentral returned an HTTP error", error.code) from None
+    except (ValueError, InvalidURL):
+        # Before a response: bad URL or a key that is not a valid header value.
+        if status is None:
+            raise CheckError("API URL or API key is not valid") from None
+        raise CheckError("CertCentral returned an unexpected response", status) from None
+    except HTTPException:
+        raise CheckError("CertCentral returned an unexpected response", status) from None
     except (URLError, TimeoutError, OSError):
         raise CheckError("Could not reach CertCentral") from None
-    except ValueError:
-        raise CheckError("CertCentral returned an unexpected response", status) from None
     return data, status
 
 

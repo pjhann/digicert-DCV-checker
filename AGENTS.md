@@ -6,13 +6,14 @@ A small Python (3.12+) web app that runs in a Docker container. Requirements:
 - Resubmit expired domains using the persistent DCV method.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint
-names and fields there; don't guess them. The read-only check page, API log
-and settings page exist; resubmission and scheduling are not implemented yet.
+names and fields there; don't guess them. The check page (which resubmits
+expired domains with persistent DCV), API log and settings page exist;
+scheduling is not implemented yet.
 
 ## Layout
 
 - `src/dcv_checker/`: application code (Flask app factory, login, check page
-  and settings page in `web.py`, read-only CertCentral client in `certcentral.py`,
+  and settings page in `web.py`, CertCentral client that lists domains and submits validation in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
   `logs/api.log`). Settings (saved API key, check interval) are stored as JSON

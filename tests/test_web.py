@@ -161,6 +161,8 @@ def test_check_paginates_and_counts_expired(log_file, calls):
 
     def handler(request):
         assert request.get_header("X-dc-devkey") == KEY
+        if request.get_method() == "POST":
+            return FakeResponse(b"")
         offset = int(parse_qs(urlparse(request.full_url).query)["offset"][0])
         return FakeResponse(json.dumps(pages[offset]).encode())
 
@@ -170,8 +172,8 @@ def test_check_paginates_and_counts_expired(log_file, calls):
     response = post_check(app, client)
 
     assert response.status_code == 303
-    assert len(calls) == 2
-    [entry] = log_entries(log_file)
+    assert [c.get_method() for c in calls] == ["GET", "GET", "POST", "POST", "GET", "GET"]
+    entry = log_entries(log_file)[0]
     assert entry["operation"] == "list_domains"
     assert entry["status"] == 200
     assert entry["outcome"] == "ok"
@@ -281,12 +283,14 @@ def test_check_logs_and_lists_only_expired_names(log_file, calls):
         domain(ev_status="expired", name="c.example"),
     ]
     page = {"domains": domains, "page": {"total": 3}}
-    calls.handler = lambda request: FakeResponse(json.dumps(page).encode())
+    calls.handler = lambda request: FakeResponse(
+        b"" if request.get_method() == "POST" else json.dumps(page).encode()
+    )
     app, client = make_client(log_file)
 
     post_check(app, client)
 
-    [entry] = log_entries(log_file)
+    entry = log_entries(log_file)[0]
     assert entry["expired"] == 2
     assert entry["expired_domains"] == ["a.example", "c.example"]
     assert "b.example" not in log_file.read_text()
@@ -332,6 +336,181 @@ def test_expired_domain_without_name_is_unexpected(log_file, calls):
 
     [entry] = log_entries(log_file)
     assert entry["outcome"] == "error"
+    assert entry["error"] == "CertCentral returned an unexpected response"
+
+
+def api(pages, submit=None):
+    """Handler: GETs return the next page from pages, POSTs call submit(request)."""
+    pages = iter(pages)
+
+    def handler(request):
+        if request.get_method() == "POST":
+            return submit(request) if submit else FakeResponse(b"")
+        page = next(pages)
+        return page(request) if callable(page) else FakeResponse(json.dumps(page).encode())
+
+    return handler
+
+
+def listing(*domains):
+    return {"domains": list(domains), "page": {"total": len(domains)}}
+
+
+def expired_pair():
+    a = {**domain(ov_status="expired", name="a.example"), "id": 11}
+    b = {**domain(ov_status="expired", ev_status="expired", name="b.example"), "id": 22}
+    return a, b
+
+
+def test_check_resubmits_expired_and_rechecks(log_file, calls):
+    a, b = expired_pair()
+    calls.handler = api([listing(a, domain(name="ok.example"), b), listing(domain(), b)])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET", "POST", "POST", "GET"]
+    posts = calls[1:3]
+    assert [c.full_url for c in posts] == [
+        f"{certcentral.DEFAULT_API_URL}/domain/11/validation",
+        f"{certcentral.DEFAULT_API_URL}/domain/22/validation",
+    ]
+    assert [json.loads(c.data) for c in posts] == [
+        {"validations": [{"type": "ov"}], "dcv_method": "persistent-txt"},
+        {"validations": [{"type": "ov"}, {"type": "ev"}], "dcv_method": "persistent-txt"},
+    ]
+    for c in posts:
+        assert c.get_header("X-dc-devkey") == KEY
+        assert c.get_header("Content-type") == "application/json"
+    entries = log_entries(log_file)
+    assert [(e["operation"], e["outcome"]) for e in entries] == [
+        ("list_domains", "ok"),
+        ("submit_validation", "ok"),
+        ("submit_validation", "ok"),
+        ("list_domains", "ok"),
+    ]
+    assert {k: entries[1][k] for k in ("domain", "domain_id", "status")} == {
+        "domain": "a.example",
+        "domain_id": 11,
+        "status": 200,
+    }
+    assert entries[2]["domain_id"] == 22
+    last = entries[3]
+    assert (last["checked"], last["expired"], last["expired_domains"]) == (2, 1, ["b.example"])
+    assert (last["resubmitted"], last["resubmit_failed"]) == (2, 0)
+    html = client.get("/").get_data(as_text=True)
+    assert (
+        "Checked 3 domains, 2 expired, 2 resubmitted, 0 failed to resubmit, 1 still expired" in html
+    )
+    assert "ok: resubmitted a.example" in html
+    assert "ok: 2 checked, 1 expired, 2 resubmitted, 0 failed" in html
+    assert ": 2 checked, 1 expired</p>" in html  # Last check card shows the recheck
+    assert "Expired domains are resubmitted with persistent DCV." in html
+    assert KEY not in html
+    assert KEY not in log_file.read_text()
+
+
+def test_check_resubmit_failure_does_not_stop_others(log_file, calls):
+    a, b = expired_pair()
+
+    def submit(request):
+        if "/11/" in request.full_url:
+            raise_server_error(request)
+        return FakeResponse(b"")
+
+    calls.handler = api([listing(a, b), listing(a, b)], submit)
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET", "POST", "POST", "GET"]
+    entries = log_entries(log_file)
+    assert entries[1] == {
+        "time": entries[1]["time"],
+        "operation": "submit_validation",
+        "domain": "a.example",
+        "domain_id": 11,
+        "status": 500,
+        "outcome": "error",
+        "error": "CertCentral returned an HTTP error",
+    }
+    assert (entries[2]["domain"], entries[2]["outcome"]) == ("b.example", "ok")
+    assert (entries[3]["resubmitted"], entries[3]["resubmit_failed"]) == (1, 1)
+    html = client.get("/").get_data(as_text=True)
+    assert "2 expired, 1 resubmitted, 1 failed to resubmit, 2 still expired" in html
+    assert "error: CertCentral returned an HTTP error (a.example)" in html
+    assert KEY not in html
+    assert KEY not in log_file.read_text()
+
+
+def test_check_without_expired_does_not_resubmit(log_file, calls):
+    calls.handler = api([listing(domain())])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET"]
+    assert len(log_entries(log_file)) == 1
+    html = client.get("/").get_data(as_text=True)
+    assert "Checked 1 domains, 0 expired" in html
+    assert "failed to resubmit" not in html
+    assert KEY not in log_file.read_text()
+
+
+def test_check_recheck_failure_is_logged(log_file, calls):
+    a, _ = expired_pair()
+    calls.handler = api([listing(a), raise_unauthorized])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    entries = log_entries(log_file)
+    assert [e["operation"] for e in entries] == [
+        "list_domains",
+        "submit_validation",
+        "list_domains",
+    ]
+    assert entries[2] == {
+        "time": entries[2]["time"],
+        "operation": "list_domains",
+        "status": 401,
+        "outcome": "error",
+        "error": "CertCentral rejected the API key",
+    }
+    html = client.get("/").get_data(as_text=True)
+    assert (
+        "Checked 1 domains, 1 expired, 1 resubmitted, 0 failed to resubmit; "
+        "recheck failed: CertCentral rejected the API key"
+    ) in html
+    assert KEY not in html
+    assert KEY not in log_file.read_text()
+
+
+@pytest.mark.parametrize(
+    ("ov", "ev", "types"),
+    [
+        ("expired", "valid", ["ov"]),
+        ("valid", "expired", ["ev"]),
+        ("expired", "expired", ["ov", "ev"]),
+    ],
+)
+def test_resubmit_sends_only_expired_types(log_file, calls, ov, ev, types):
+    calls.handler = api([listing(domain(ov, ev)), listing(domain())])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert json.loads(calls[1].data)["validations"] == [{"type": t} for t in types]
+
+
+def test_expired_domain_without_int_id_is_unexpected(log_file, calls):
+    calls.handler = api([listing({**domain(ov_status="expired"), "id": "1"})])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET"]
+    [entry] = log_entries(log_file)
     assert entry["error"] == "CertCentral returned an unexpected response"
 
 

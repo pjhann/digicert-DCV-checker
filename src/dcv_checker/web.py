@@ -102,7 +102,14 @@ def create_app(test_config: dict | None = None) -> Flask:
             abort(403)
 
     def last_check(entries: list[dict]) -> dict | None:
-        return next((entry for entry in entries if entry.get("outcome") == "ok"), None)
+        return next(
+            (
+                entry
+                for entry in entries
+                if entry.get("operation") == "list_domains" and entry.get("outcome") == "ok"
+            ),
+            None,
+        )
 
     @app.before_request
     def require_login():
@@ -200,10 +207,49 @@ def create_app(test_config: dict | None = None) -> Flask:
                     outcome="ok",
                     checked=checked,
                     expired=len(expired),
-                    expired_domains=expired,
+                    expired_domains=[domain["name"] for domain in expired],
                 )
+                if expired:
+                    message = resubmit_and_recheck(key, message, expired)
         flash(message)
         return redirect(url_for("index"), 303)
+
+    def resubmit_and_recheck(key: str, message: str, expired: list[dict]) -> str:
+        url = app.config["DIGICERT_API_URL"]
+        resubmitted = failed = 0
+        for domain in expired:
+            log = {
+                "operation": "submit_validation",
+                "domain": domain["name"],
+                "domain_id": domain["id"],
+            }
+            try:
+                status = certcentral.submit_validation(url, key, domain["id"], domain["types"])
+            except certcentral.CheckError as error:
+                failed += 1
+                write_log(**log, status=error.status, outcome="error", error=str(error))
+            else:
+                resubmitted += 1
+                write_log(**log, status=status, outcome="ok")
+        message += f", {resubmitted} resubmitted, {failed} failed to resubmit"
+        try:
+            checked, still, status = certcentral.check_domains(url, key)
+        except certcentral.CheckError as error:
+            write_log(
+                operation="list_domains", status=error.status, outcome="error", error=str(error)
+            )
+            return f"{message}; recheck failed: {error}"
+        write_log(
+            operation="list_domains",
+            status=status,
+            outcome="ok",
+            checked=checked,
+            expired=len(still),
+            expired_domains=[domain["name"] for domain in still],
+            resubmitted=resubmitted,
+            resubmit_failed=failed,
+        )
+        return f"{message}, {len(still)} still expired"
 
     def render_settings(settings: dict, error: str | None = None, status: int = 200):
         page = render_template(

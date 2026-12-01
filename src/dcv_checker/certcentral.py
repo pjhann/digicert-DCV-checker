@@ -1,4 +1,4 @@
-"""Read-only CertCentral client: counts domains and lists expired validations."""
+"""CertCentral client: lists domains with expired validations and submits them for validation."""
 
 import json
 from http.client import HTTPException, InvalidURL
@@ -19,18 +19,19 @@ class CheckError(Exception):
         self.status = status
 
 
-def _get_page(base_url: str, api_key: str, offset: int) -> tuple[dict, int]:
-    query = urlencode(
-        {"filters[include_validation_reuse_status]": "true", "limit": PAGE_LIMIT, "offset": offset}
-    )
+def _send(url: str, api_key: str, read, body: dict | None = None):
+    """Send one request and return (read(response), status). Failures raise CheckError."""
     status = None
     try:
-        request = Request(f"{base_url.rstrip('/')}/domain?{query}")
+        data = None if body is None else json.dumps(body).encode()
+        request = Request(url, data=data)  # urllib sends a POST when data is set
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
         # Unredirected: a redirect to another host must not receive the key.
         request.add_unredirected_header("X-DC-DEVKEY", api_key)
         with urlopen(request, timeout=TIMEOUT) as response:
             status = response.status
-            data = json.load(response)
+            result = read(response)
     except HTTPError as error:
         if error.code in (401, 403):
             raise CheckError("CertCentral rejected the API key", error.code) from None
@@ -44,22 +45,39 @@ def _get_page(base_url: str, api_key: str, offset: int) -> tuple[dict, int]:
         raise CheckError("CertCentral returned an unexpected response", status) from None
     except (URLError, TimeoutError, OSError):
         raise CheckError("Could not reach CertCentral") from None
-    return data, status
+    return result, status
 
 
-def _is_expired(domain: dict) -> bool:
+def _get_page(base_url: str, api_key: str, offset: int) -> tuple[dict, int]:
+    query = urlencode(
+        {"filters[include_validation_reuse_status]": "true", "limit": PAGE_LIMIT, "offset": offset}
+    )
+    return _send(f"{base_url.rstrip('/')}/domain?{query}", api_key, json.load)
+
+
+def submit_validation(base_url: str, api_key: str, domain_id: int, types: list[str]) -> int:
+    """Submit a domain for validation with persistent DCV. Returns the HTTP status."""
+    # Submit for validation: https://dev.digicert.com/en/certcentral-apis/services-api/domains/submit-for-validation.html
+    body = {"validations": [{"type": t} for t in types], "dcv_method": "persistent-txt"}
+    url = f"{base_url.rstrip('/')}/domain/{domain_id}/validation"
+    # The response body (it may hold a DCV token) is neither read nor logged.
+    _, status = _send(url, api_key, lambda response: None, body)
+    return status
+
+
+def _expired_types(domain: dict) -> list[str]:
     # List domains: https://dev.digicert.com/en/certcentral-apis/services-api/domains/list-domains.html
     # dcv_expiration.ov_status / ev_status is "expired" when that validation has expired.
     dcv = domain.get("dcv_expiration") or {}
     if not isinstance(dcv, dict):
         raise TypeError
-    return "expired" in (dcv.get("ov_status"), dcv.get("ev_status"))
+    return [t for t in ("ov", "ev") if dcv.get(f"{t}_status") == "expired"]
 
 
-def check_domains(base_url: str, api_key: str) -> tuple[int, list[str], int]:
+def check_domains(base_url: str, api_key: str) -> tuple[int, list[dict], int]:
     """List every domain page by page.
 
-    Returns (checked, names of expired domains in API order, last HTTP status).
+    Returns (checked, expired domains in API order as {"id", "name", "types"}, last HTTP status).
     """
     checked = offset = 0
     expired = []
@@ -71,10 +89,11 @@ def check_domains(base_url: str, api_key: str) -> tuple[int, list[str], int]:
             if not isinstance(domains, list) or not isinstance(total, int):
                 raise TypeError
             for domain in domains:
-                if _is_expired(domain):
-                    if not isinstance(domain.get("name"), str):
+                if types := _expired_types(domain):
+                    name, domain_id = domain.get("name"), domain.get("id")
+                    if not isinstance(name, str) or not isinstance(domain_id, int):
                         raise TypeError
-                    expired.append(domain["name"])
+                    expired.append({"id": domain_id, "name": name, "types": types})
         except (KeyError, TypeError, AttributeError):
             raise CheckError("CertCentral returned an unexpected response", status) from None
         checked += len(domains)

@@ -9,6 +9,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit">Check now</button>
     </form>
+    <p>Expired domains are resubmitted with persistent DCV.</p>
   </section>
 
   <section class="card">
@@ -45,8 +46,13 @@
           <td>{{ entry.time[:19] | replace("T", " ") }}</td>
           <td>{{ entry.operation }}</td>
           <td>{{ entry.status if entry.status is not none else "-" }}</td>
-          {% if entry.outcome == "ok" %}
-          <td>ok: {{ entry.checked }} checked, {{ entry.expired }} expired</td>
+          {% if entry.operation == "submit_validation" and entry.outcome == "ok" %}
+          <td>ok: resubmitted {{ entry.domain }}</td>
+          {% elif entry.operation == "submit_validation" %}
+          <td class="error">error: {{ entry.error }} ({{ entry.domain }})</td>
+          {% elif entry.outcome == "ok" %}
+          <td>ok: {{ entry.checked }} checked, {{ entry.expired }} expired
+            {%- if entry.resubmitted is defined %}, {{ entry.resubmitted }} resubmitted, {{ entry.resubmit_failed }} failed{% endif %}</td>
           {% else %}
           <td class="error">error: {{ entry.error }}</td>
           {% endif %}

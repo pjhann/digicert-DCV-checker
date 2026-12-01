@@ -5,11 +5,11 @@ validation through DigiCert's CertCentral API and resubmits expired domains
 with the persistent DCV method.
 
 **Status:** every page except `/health` needs a login (see below). The
-dashboard at `/` runs a read-only domain validation check on demand ("Check
-now"), lists the expired domains from the last check and shows recent API calls
-from the log (`logs/api.log`). The Settings page at
-`/settings` saves the API key and a check interval. Resubmission and the
-scheduled check are not implemented yet.
+dashboard at `/` runs a domain validation check on demand ("Check now"),
+resubmits expired domains with the persistent DCV method (`persistent-txt`),
+rechecks, lists the domains still expired and shows recent API calls from the
+log (`logs/api.log`). The Settings page at `/settings` saves the API key and a
+check interval. Only the scheduled check is not implemented yet.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 

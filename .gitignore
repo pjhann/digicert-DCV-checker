@@ -8,6 +8,7 @@ build/
 .pytest_cache/
 .ruff_cache/
 logs/
+data/
 .claude/settings.local.json
 
 /factory/jobs/

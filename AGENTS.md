@@ -11,12 +11,13 @@ and settings page exist; resubmission and scheduling are not implemented yet.
 
 ## Layout
 
-- `src/dcv_checker/`: application code (Flask app factory, check page and
-  settings page in `web.py`, read-only CertCentral client in `certcentral.py`,
+- `src/dcv_checker/`: application code (Flask app factory, login, check page
+  and settings page in `web.py`, read-only CertCentral client in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
   `logs/api.log`). Settings (saved API key, check interval) are stored as JSON
-  in `DCV_SETTINGS_FILE` (default `data/settings.json`).
+  in `DCV_SETTINGS_FILE` (default `data/settings.json`). The single user's
+  password hash is in `DCV_AUTH_FILE` (default `logs/auth.json`).
 - `tests/`: pytest tests
 - `factory/`, `.claude/`: the software factory
 

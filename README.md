@@ -4,9 +4,10 @@ A small Python web app that runs in Docker. Every two days it checks domain
 validation through DigiCert's CertCentral API and resubmits expired domains
 with the persistent DCV method.
 
-**Status:** the dashboard at `/` runs a read-only domain validation check on
-demand ("Check now"), lists the expired domains from the last check and shows
-recent API calls from the log (`logs/api.log`). The Settings page at
+**Status:** every page except `/health` needs a login (see below). The
+dashboard at `/` runs a read-only domain validation check on demand ("Check
+now"), lists the expired domains from the last check and shows recent API calls
+from the log (`logs/api.log`). The Settings page at
 `/settings` saves the API key and a check interval. Resubmission and the
 scheduled check are not implemented yet.
 
@@ -23,5 +24,13 @@ docker compose up -d --build
 
 The app listens on <http://127.0.0.1:8000>. Stop it with `docker compose down`.
 Settings are kept in the `data` volume and the API log in the `logs` volume.
+
+## Login
+
+There is one user, `admin` unless `DCV_ADMIN_USER` is set. The first password
+is `DCV_ADMIN_PASSWORD`; when that is unset, the app generates one on first
+start and prints it once, so read it with `docker compose logs app`. You must
+change it on first login. Only its hash is stored, in `logs/auth.json` on the
+`logs` volume.
 
 Development setup and checks are in [AGENTS.md](AGENTS.md).

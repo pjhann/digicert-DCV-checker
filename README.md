@@ -4,20 +4,24 @@ A small Python web app that runs in Docker. Every two days it checks domain
 validation through DigiCert's CertCentral API and resubmits expired domains
 with the persistent DCV method.
 
-**Status:** the page at `/` runs a read-only domain validation check on demand
-("Check now") and shows recent API calls from the log (`logs/api.log`).
-Resubmission and the two-day schedule are not implemented yet.
+**Status:** the dashboard at `/` runs a read-only domain validation check on
+demand ("Check now"), lists the expired domains from the last check and shows
+recent API calls from the log (`logs/api.log`). The Settings page at
+`/settings` saves the API key and a check interval. Resubmission and the
+scheduled check are not implemented yet.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 
 ## Run
 
-Copy `.env.example` to `.env` and set `DIGICERT_API_KEY`, then:
+Copy `.env.example` to `.env` and set `DIGICERT_API_KEY` (or leave it empty and
+save the key on the Settings page instead; a saved key takes precedence), then:
 
 ```bash
 docker compose up -d --build
 ```
 
 The app listens on <http://127.0.0.1:8000>. Stop it with `docker compose down`.
+Settings are kept in the `data` volume and the API log in the `logs` volume.
 
 Development setup and checks are in [AGENTS.md](AGENTS.md).

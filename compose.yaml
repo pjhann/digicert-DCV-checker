@@ -9,7 +9,9 @@ services:
         required: false
     volumes:
       - logs:/app/logs
+      - data:/app/data
     restart: unless-stopped
 
 volumes:
   logs:
+  data:

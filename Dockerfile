@@ -5,7 +5,7 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-cache-dir .
 
-RUN useradd --create-home app && mkdir -p /app/logs && chown app /app/logs
+RUN useradd --create-home app && mkdir -p /app/logs /app/data && chown app /app/logs /app/data
 USER app
 
 EXPOSE 8000

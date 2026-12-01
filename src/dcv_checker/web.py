@@ -12,6 +12,8 @@ from flask import Flask, abort, flash, redirect, render_template, request, url_f
 from dcv_checker import certcentral
 
 RECENT_ENTRIES = 20
+DEFAULT_INTERVAL_DAYS = 2
+INTERVAL_ERROR = "Check interval must be a whole number from 1 to 365"
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -20,6 +22,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         DIGICERT_API_KEY=os.environ.get("DIGICERT_API_KEY") or None,
         DIGICERT_API_URL=os.environ.get("DIGICERT_API_URL") or certcentral.DEFAULT_API_URL,
         DCV_LOG_FILE=os.environ.get("DCV_LOG_FILE") or "logs/api.log",
+        DCV_SETTINGS_FILE=os.environ.get("DCV_SETTINGS_FILE") or "data/settings.json",
         SECRET_KEY=secrets.token_hex(),
         CSRF_TOKEN=secrets.token_urlsafe(),
     )
@@ -27,6 +30,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         app.config.update(test_config)
     log_file = Path(app.config["DCV_LOG_FILE"])
     log_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file = Path(app.config["DCV_SETTINGS_FILE"])
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
 
     def write_log(**fields) -> None:
         entry = {"time": datetime.now(UTC).isoformat(timespec="seconds"), **fields}
@@ -44,41 +49,108 @@ def create_app(test_config: dict | None = None) -> Flask:
                 continue  # skip a partly written line instead of breaking the page
         return entries[::-1]
 
+    def read_settings() -> dict:
+        # Read on every request so several gunicorn workers see the same settings.
+        try:
+            settings = json.loads(settings_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return settings if isinstance(settings, dict) else {}
+
+    def write_settings(settings: dict) -> None:
+        fd = os.open(settings_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+        try:
+            os.chmod(settings_file, 0o600)  # on Windows this only sets the read-only flag
+        except OSError:
+            pass
+
+    def api_key(settings: dict) -> str | None:
+        return settings.get("api_key") or app.config["DIGICERT_API_KEY"]
+
+    def check_csrf() -> None:
+        token = request.form.get("csrf_token", "").encode()
+        if not hmac.compare_digest(token, app.config["CSRF_TOKEN"].encode()):
+            abort(403)
+
+    def last_check(entries: list[dict]) -> dict | None:
+        return next((entry for entry in entries if entry.get("outcome") == "ok"), None)
+
     @app.get("/health")
     def health():
         return {"status": "ok"}
 
     @app.get("/")
     def index():
+        entries = recent_entries()
         return render_template(
             "index.html",
             api_url=app.config["DIGICERT_API_URL"],
-            key_set=bool(app.config["DIGICERT_API_KEY"]),
+            key_set=bool(api_key(read_settings())),
             csrf_token=app.config["CSRF_TOKEN"],
-            entries=recent_entries(),
+            entries=entries,
+            last_check=last_check(entries),
         )
 
     @app.post("/check")
     def check():
-        token = request.form.get("csrf_token", "").encode()
-        if not hmac.compare_digest(token, app.config["CSRF_TOKEN"].encode()):
-            abort(403)
+        check_csrf()
         log = {"operation": "list_domains"}
-        if not app.config["DIGICERT_API_KEY"]:
+        key = api_key(read_settings())
+        if not key:
             message = "API key is not set"
             write_log(**log, status=None, outcome="error", error=message)
         else:
             try:
                 checked, expired, status = certcentral.check_domains(
-                    app.config["DIGICERT_API_URL"], app.config["DIGICERT_API_KEY"]
+                    app.config["DIGICERT_API_URL"], key
                 )
             except certcentral.CheckError as error:
                 message = str(error)
                 write_log(**log, status=error.status, outcome="error", error=message)
             else:
-                message = f"Checked {checked} domains, {expired} expired"
-                write_log(**log, status=status, outcome="ok", checked=checked, expired=expired)
+                message = f"Checked {checked} domains, {len(expired)} expired"
+                write_log(
+                    **log,
+                    status=status,
+                    outcome="ok",
+                    checked=checked,
+                    expired=len(expired),
+                    expired_domains=expired,
+                )
         flash(message)
         return redirect(url_for("index"), 303)
+
+    def render_settings(settings: dict, error: str | None = None, status: int = 200):
+        page = render_template(
+            "settings.html",
+            key_set=bool(api_key(settings)),
+            interval=settings.get("check_interval_days", DEFAULT_INTERVAL_DAYS),
+            csrf_token=app.config["CSRF_TOKEN"],
+            error=error,
+        )
+        return page, status
+
+    @app.get("/settings")
+    def settings():
+        return render_settings(read_settings())
+
+    @app.post("/settings")
+    def save_settings():
+        check_csrf()
+        current = read_settings()
+        try:
+            interval = int(request.form.get("check_interval_days", ""))
+        except ValueError:
+            interval = None
+        if interval is None or not 1 <= interval <= 365:
+            return render_settings(current, INTERVAL_ERROR, 400)
+        new = {**current, "check_interval_days": interval}
+        if key := request.form.get("api_key", "").strip():
+            new["api_key"] = key
+        write_settings(new)
+        flash("Settings saved")
+        return redirect(url_for("settings"), 303)
 
     return app

@@ -10,6 +10,8 @@ from dcv_checker import certcentral
 from dcv_checker.web import create_app
 
 KEY = "test-secret-key-value"
+INITIAL = "initial-password-value"
+NEW = "new-password-value"
 
 
 class FakeResponse(io.BytesIO):
@@ -45,14 +47,48 @@ def calls(monkeypatch):
 
 
 def config(log_file, **extra):
-    # Keep the settings file under tmp_path so no test writes data/ in the repo.
+    # Keep the settings and auth files under tmp_path so no test writes data/ or logs/ in the repo.
     settings_file = log_file.parent.parent / "data" / "settings.json"
-    return {"DCV_LOG_FILE": str(log_file), "DCV_SETTINGS_FILE": str(settings_file), **extra}
+    return {
+        "DCV_LOG_FILE": str(log_file),
+        "DCV_SETTINGS_FILE": str(settings_file),
+        "DCV_AUTH_FILE": str(log_file.with_name("auth.json")),
+        "DCV_ADMIN_PASSWORD": INITIAL,
+        **extra,
+    }
 
 
-def make_client(log_file, key=KEY):
-    app = create_app(config(log_file, DIGICERT_API_KEY=key))
+def login(app, client, username="admin", password=INITIAL):
+    return client.post(
+        "/login",
+        data={"csrf_token": app.config["CSRF_TOKEN"], "username": username, "password": password},
+    )
+
+
+def change_password(app, client, current=INITIAL, new=NEW, confirm=None):
+    return client.post(
+        "/password",
+        data={
+            "csrf_token": app.config["CSRF_TOKEN"],
+            "current_password": current,
+            "new_password": new,
+            "confirm_password": new if confirm is None else confirm,
+        },
+    )
+
+
+def new_client(log_file, **extra):
+    """Logged-out client with a fresh auth file and the known initial password."""
+    app = create_app(config(log_file, **extra))
     return app, app.test_client()
+
+
+def make_client(log_file, key=KEY, **extra):
+    """Logged-in client that has already changed the initial password."""
+    app, client = new_client(log_file, DIGICERT_API_KEY=key, **extra)
+    login(app, client)
+    change_password(app, client)
+    return app, client
 
 
 def post_check(app, client):
@@ -228,8 +264,7 @@ def test_check_errors_are_logged(log_file, calls, handler, status, message):
 )
 def test_check_invalid_url_or_key_is_logged(log_file, url, key):
     # Real urlopen: these fail in URL or header validation, before any connection.
-    app = create_app(config(log_file, DIGICERT_API_KEY=key, DIGICERT_API_URL=url))
-    client = app.test_client()
+    app, client = make_client(log_file, key=key, DIGICERT_API_URL=url)
 
     assert post_check(app, client).status_code == 303
     [entry] = log_entries(log_file)
@@ -407,3 +442,148 @@ def test_corrupt_settings_file_uses_defaults(log_file, settings_file):
 
     assert "API key: not set" in html
     assert 'value="2"' in html
+
+
+def auth_text(log_file):
+    return log_file.with_name("auth.json").read_text()
+
+
+def csrf(app):
+    return {"csrf_token": app.config["CSRF_TOKEN"]}
+
+
+def test_logged_out_redirects_to_login(log_file, settings_file, calls):
+    app, client = new_client(log_file, DIGICERT_API_KEY=KEY)
+
+    for response in (
+        client.get("/"),
+        client.post("/check", data=csrf(app)),
+        client.get("/settings"),
+        client.post("/settings", data={**csrf(app), "api_key": "k", "check_interval_days": "5"}),
+    ):
+        assert response.status_code in (302, 303)
+        assert response.location == "/login"
+    assert calls == []
+    assert not log_file.exists()
+    assert not settings_file.exists()
+    html = client.get("/login").get_data(as_text=True)
+    assert "Dashboard" not in html
+    assert "Log out" not in html
+
+
+@pytest.mark.parametrize(("username", "password"), [("admin", "wrong"), ("other", INITIAL)])
+def test_login_rejects_wrong_credentials(log_file, username, password):
+    app, client = new_client(log_file)
+
+    response = login(app, client, username, password)
+
+    assert response.status_code == 401
+    html = response.get_data(as_text=True)
+    assert "Invalid username or password" in html
+    assert password not in html
+    assert client.get("/").location == "/login"
+
+
+def test_initial_login_must_change_password(log_file, calls):
+    app, client = new_client(log_file)
+
+    response = login(app, client)
+
+    assert response.status_code == 303
+    assert response.location == "/"
+    assert client.get("/").location == "/password"
+    assert client.post("/check", data=csrf(app)).location == "/password"
+    assert client.get("/settings").location == "/password"
+    assert calls == []
+    assert client.get("/password").status_code == 200
+    response = client.post("/logout", data=csrf(app))
+    assert response.status_code == 303
+    assert response.location == "/login"
+    assert client.get("/password").location == "/login"
+
+
+@pytest.mark.parametrize(
+    ("current", "new", "confirm", "message"),
+    [
+        ("wrong-current-pw", NEW, None, "Current password is wrong"),
+        (INITIAL, NEW, NEW + "x", "New passwords do not match"),
+        (INITIAL, "short-pw", None, "at least 12 characters"),
+        (INITIAL, INITIAL, None, "must differ from the current one"),
+    ],
+)
+def test_change_password_validation(log_file, current, new, confirm, message):
+    app, client = new_client(log_file)
+    login(app, client)
+    before = auth_text(log_file)
+
+    response = change_password(app, client, current, new, confirm)
+
+    assert response.status_code == 400
+    assert message in response.get_data(as_text=True)
+    assert auth_text(log_file) == before
+
+
+def test_change_password_success(log_file):
+    app, client = new_client(log_file)
+    login(app, client)
+
+    response = change_password(app, client)
+
+    assert response.status_code == 303
+    assert response.location == "/"
+    page = client.get("/")
+    html = page.get_data(as_text=True)
+    assert page.status_code == 200
+    assert "Check now" in html
+    assert "Password changed" in html
+    assert '<a href="/password">Password</a>' in html
+    assert "Log out" in html
+    assert json.loads(auth_text(log_file))["must_change"] is False
+    assert client.get("/settings").status_code == 200
+    client.post("/logout", data=csrf(app))
+    assert login(app, client, password=INITIAL).status_code == 401
+    assert login(app, client, password=NEW).status_code == 303
+    assert client.get("/").status_code == 200
+
+
+def test_passwords_never_stored_in_plaintext(log_file, calls):
+    calls.handler = bad_json
+    app, client = make_client(log_file)
+    post_check(app, client)
+
+    text = auth_text(log_file)
+    assert set(json.loads(text)) == {"hash", "must_change"}
+    for content in (text, log_file.read_text()):
+        assert INITIAL not in content
+        assert NEW not in content
+
+
+def test_generated_password_is_printed_once(log_file, capsys):
+    app, client = new_client(log_file, DCV_ADMIN_PASSWORD=None)
+    out = capsys.readouterr().out
+    assert "admin" in out
+    password = out.strip().rsplit(" ", 1)[-1]
+
+    assert login(app, client, password=password).status_code == 303
+    assert password not in auth_text(log_file)
+    new_client(log_file, DCV_ADMIN_PASSWORD=None)
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("path", ["/login", "/password", "/logout"])
+@pytest.mark.parametrize("data", [{}, {"csrf_token": "wrong"}])
+def test_auth_forms_reject_bad_csrf_token(log_file, path, data):
+    app, client = new_client(log_file)
+    login(app, client)
+
+    response = client.post(path, data={**data, "username": "admin", "password": INITIAL})
+
+    assert response.status_code == 403
+
+
+def test_logout_ends_session(log_file):
+    app, client = make_client(log_file)
+
+    assert client.post("/logout", data=csrf(app)).status_code == 303
+    assert client.get("/").location == "/login"
+    assert client.get("/settings").location == "/login"

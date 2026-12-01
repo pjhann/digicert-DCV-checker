@@ -7,13 +7,16 @@ import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 
-from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from dcv_checker import certcentral
 
 RECENT_ENTRIES = 20
 DEFAULT_INTERVAL_DAYS = 2
 INTERVAL_ERROR = "Check interval must be a whole number from 1 to 365"
+MIN_PASSWORD_LENGTH = 12
+OPEN_ENDPOINTS = ("health", "login", "static")
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -23,8 +26,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         DIGICERT_API_URL=os.environ.get("DIGICERT_API_URL") or certcentral.DEFAULT_API_URL,
         DCV_LOG_FILE=os.environ.get("DCV_LOG_FILE") or "logs/api.log",
         DCV_SETTINGS_FILE=os.environ.get("DCV_SETTINGS_FILE") or "data/settings.json",
+        DCV_ADMIN_USER=os.environ.get("DCV_ADMIN_USER") or "admin",
+        DCV_ADMIN_PASSWORD=os.environ.get("DCV_ADMIN_PASSWORD") or None,
+        DCV_AUTH_FILE=os.environ.get("DCV_AUTH_FILE") or "data/auth.json",
         SECRET_KEY=secrets.token_hex(),
         CSRF_TOKEN=secrets.token_urlsafe(),
+        SESSION_COOKIE_SAMESITE="Lax",
     )
     if test_config:
         app.config.update(test_config)
@@ -32,6 +39,26 @@ def create_app(test_config: dict | None = None) -> Flask:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     settings_file = Path(app.config["DCV_SETTINGS_FILE"])
     settings_file.parent.mkdir(parents=True, exist_ok=True)
+    auth_file = Path(app.config["DCV_AUTH_FILE"])
+    auth_file.parent.mkdir(parents=True, exist_ok=True)
+
+    def load_auth() -> dict:
+        return json.loads(auth_file.read_text(encoding="utf-8"))
+
+    def save_auth(password: str, must_change: bool) -> None:
+        # Replace atomically so a failed write never leaves a broken auth file.
+        tmp = auth_file.with_name(auth_file.name + ".tmp")
+        data = {"hash": generate_password_hash(password), "must_change": must_change}
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(auth_file)
+
+    if not auth_file.exists():
+        initial = app.config["DCV_ADMIN_PASSWORD"]
+        if not initial:
+            initial = secrets.token_urlsafe()
+            user = app.config["DCV_ADMIN_USER"]
+            print(f"Generated initial password for {user}: {initial}", flush=True)
+        save_auth(initial, must_change=True)
 
     def write_log(**fields) -> None:
         entry = {"time": datetime.now(UTC).isoformat(timespec="seconds"), **fields}
@@ -77,9 +104,65 @@ def create_app(test_config: dict | None = None) -> Flask:
     def last_check(entries: list[dict]) -> dict | None:
         return next((entry for entry in entries if entry.get("outcome") == "ok"), None)
 
+    @app.before_request
+    def require_login():
+        if request.endpoint in OPEN_ENDPOINTS:
+            return None
+        if not session.get("logged_in"):
+            return redirect(url_for("login"))
+        if load_auth()["must_change"] and request.endpoint not in ("password", "logout"):
+            return redirect(url_for("password"))
+        return None
+
     @app.get("/health")
     def health():
         return {"status": "ok"}
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        error = None
+        if request.method == "POST":
+            check_csrf()
+            username = request.form.get("username", "").encode()
+            user_ok = hmac.compare_digest(username, app.config["DCV_ADMIN_USER"].encode())
+            password_ok = check_password_hash(load_auth()["hash"], request.form.get("password", ""))
+            if user_ok and password_ok:
+                session.clear()
+                session["logged_in"] = True
+                return redirect(url_for("index"), 303)
+            error = "Invalid username or password"
+        return render_template(
+            "login.html", csrf_token=app.config["CSRF_TOKEN"], error=error
+        ), 401 if error else 200
+
+    @app.route("/password", methods=["GET", "POST"])
+    def password():
+        error = None
+        if request.method == "POST":
+            check_csrf()
+            current = request.form.get("current_password", "")
+            new = request.form.get("new_password", "")
+            if not check_password_hash(load_auth()["hash"], current):
+                error = "Current password is wrong"
+            elif new != request.form.get("confirm_password", ""):
+                error = "New passwords do not match"
+            elif len(new) < MIN_PASSWORD_LENGTH:
+                error = f"New password must be at least {MIN_PASSWORD_LENGTH} characters"
+            elif new == current:
+                error = "New password must differ from the current one"
+            else:
+                save_auth(new, must_change=False)
+                flash("Password changed")
+                return redirect(url_for("index"), 303)
+        return render_template(
+            "password.html", csrf_token=app.config["CSRF_TOKEN"], error=error
+        ), 400 if error else 200
+
+    @app.post("/logout")
+    def logout():
+        check_csrf()
+        session.clear()
+        return redirect(url_for("login"), 303)
 
     @app.get("/")
     def index():

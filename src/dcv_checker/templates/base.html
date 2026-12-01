@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} - DCV checker</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f5f6f8; color: #1d1d1f; }
+    .sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: 12rem; padding: 1.25rem 1rem;
+               box-sizing: border-box; background: #1f2937; color: #fff; }
+    .sidebar .app-name { font-weight: 600; margin: 0 0 1.25rem; }
+    .sidebar ul { list-style: none; margin: 0; padding: 0; }
+    .sidebar a { display: block; padding: 0.5rem 0.75rem; border-radius: 6px; color: #d1d5db; text-decoration: none; }
+    .sidebar a:hover, .sidebar a:focus-visible { background: #374151; color: #fff; }
+    .sidebar a[aria-current="page"] { background: #fff; color: #1f2937; font-weight: 600; }
+    main { margin-left: 12rem; padding: 1.5rem; max-width: 48rem; }
+    h1 { margin-top: 0; }
+    .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 0.75rem; margin-top: 1.5rem; }
+    .card h2 { margin-top: 0; }
+    .scroll { overflow-x: auto; }
+    code, .card li { overflow-wrap: anywhere; }
+    .message { padding: 0.75rem; background: #eef4ff; border-radius: 6px; }
+    .error { color: #a40000; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 0.25rem 0.3rem; border-bottom: 1px solid #eee; }
+    label { display: block; font-weight: 600; margin-top: 0.75rem; }
+    input { font: inherit; max-width: 100%; box-sizing: border-box; }
+    @media (max-width: 40rem) {
+      .sidebar { position: static; width: auto; display: flex; flex-wrap: wrap; align-items: center;
+                 gap: 0.5rem 1rem; padding: 0.75rem 1rem; }
+      .sidebar .app-name { margin: 0; }
+      .sidebar ul { display: flex; gap: 0.25rem; }
+      main { margin-left: 0; padding: 1rem; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="sidebar" aria-label="Main">
+    <p class="app-name">DigiCert DCV checker</p>
+    <ul>
+      {% for endpoint, label in [("index", "Dashboard"), ("settings", "Settings")] %}
+      <li><a href="{{ url_for(endpoint) }}"{% if request.endpoint == endpoint %} aria-current="page"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
+  <main>
+    <h1>{{ self.title() }}</h1>
+    {% for message in get_flashed_messages() %}
+    <p class="message" role="status">{{ message }}</p>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

@@ -1,31 +1,35 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DCV checker</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
-    .card { border: 1px solid #ccc; border-radius: 6px; padding: 0.75rem; margin-top: 1.5rem; }
-    .card h2 { margin-top: 0; }
-    .scroll { overflow-x: auto; }
-    .message { padding: 0.75rem; background: #eef4ff; border-radius: 6px; }
-    .error { color: #a40000; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; padding: 0.25rem 0.3rem; border-bottom: 1px solid #eee; }
-  </style>
-</head>
-<body>
-  <h1>DigiCert DCV checker</h1>
-  {% for message in get_flashed_messages() %}
-  <p class="message" role="status">{{ message }}</p>
-  {% endfor %}
-  <p>API URL: <code>{{ api_url }}</code></p>
-  <p>API key: {{ "set" if key_set else "not set" }}</p>
-  <form method="post" action="{{ url_for('check') }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Check now</button>
-  </form>
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+  <section class="card">
+    <h2>Check</h2>
+    <p>API URL: <code>{{ api_url }}</code></p>
+    <p>API key: {{ "set" if key_set else "not set" }}</p>
+    <form method="post" action="{{ url_for('check') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Check now</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Last check</h2>
+    {% if last_check %}
+    <p>{{ last_check.time[:19] | replace("T", " ") }} UTC: {{ last_check.checked }} checked, {{ last_check.expired }} expired</p>
+    {% if last_check.expired_domains is defined %}
+    {% if last_check.expired_domains %}
+    <ul>
+      {% for name in last_check.expired_domains %}
+      <li>{{ name }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p>No expired domains</p>
+    {% endif %}
+    {% endif %}
+    {% else %}
+    <p>No completed check yet</p>
+    {% endif %}
+  </section>
 
   <section class="card">
     <h2>Recent API calls</h2>
@@ -55,5 +59,4 @@
     <p>No API calls yet</p>
     {% endif %}
   </section>
-</body>
-</html>
+{% endblock %}

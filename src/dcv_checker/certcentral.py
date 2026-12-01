@@ -1,4 +1,4 @@
-"""Read-only CertCentral client: counts domains and expired validations."""
+"""Read-only CertCentral client: counts domains and lists expired validations."""
 
 import json
 from http.client import HTTPException, InvalidURL
@@ -56,9 +56,13 @@ def _is_expired(domain: dict) -> bool:
     return "expired" in (dcv.get("ov_status"), dcv.get("ev_status"))
 
 
-def check_domains(base_url: str, api_key: str) -> tuple[int, int, int]:
-    """List every domain page by page. Returns (checked, expired, last HTTP status)."""
-    checked = expired = offset = 0
+def check_domains(base_url: str, api_key: str) -> tuple[int, list[str], int]:
+    """List every domain page by page.
+
+    Returns (checked, names of expired domains in API order, last HTTP status).
+    """
+    checked = offset = 0
+    expired = []
     while True:
         data, status = _get_page(base_url, api_key, offset)
         try:
@@ -66,7 +70,11 @@ def check_domains(base_url: str, api_key: str) -> tuple[int, int, int]:
             total = data["page"]["total"]
             if not isinstance(domains, list) or not isinstance(total, int):
                 raise TypeError
-            expired += sum(_is_expired(domain) for domain in domains)
+            for domain in domains:
+                if _is_expired(domain):
+                    if not isinstance(domain.get("name"), str):
+                        raise TypeError
+                    expired.append(domain["name"])
         except (KeyError, TypeError, AttributeError):
             raise CheckError("CertCentral returned an unexpected response", status) from None
         checked += len(domains)

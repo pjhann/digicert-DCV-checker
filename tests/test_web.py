@@ -1,5 +1,7 @@
 import io
 import json
+import threading
+from datetime import UTC, datetime, timedelta
 from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -54,6 +56,7 @@ def config(log_file, **extra):
         "DCV_SETTINGS_FILE": str(settings_file),
         "DCV_AUTH_FILE": str(log_file.with_name("auth.json")),
         "DCV_ADMIN_PASSWORD": INITIAL,
+        "DCV_SCHEDULER": False,
         **extra,
     }
 
@@ -766,3 +769,126 @@ def test_logout_ends_session(log_file):
     assert client.post("/logout", data=csrf(app)).status_code == 303
     assert client.get("/").location == "/login"
     assert client.get("/settings").location == "/login"
+
+
+START = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def scheduler(log_file, key=KEY):
+    app = create_app(config(log_file, DIGICERT_API_KEY=key))
+    return app, app.extensions["dcv_scheduler"]
+
+
+def test_test_apps_start_no_scheduler_thread(log_file):
+    app, _ = scheduler(log_file)
+
+    assert app.config["DCV_SCHEDULER"] is False
+    assert "dcv-scheduler" not in [thread.name for thread in threading.enumerate()]
+
+
+def test_scheduler_first_step_runs_same_check_as_check_now(log_file, calls):
+    a, b = expired_pair()
+    calls.handler = api([listing(a, domain(name="ok.example"), b), listing(domain(), b)])
+    _, step = scheduler(log_file)
+
+    step(START)
+
+    assert [c.get_method() for c in calls] == ["GET", "POST", "POST", "GET"]
+    entries = log_entries(log_file)
+    assert [(e["operation"], e["outcome"]) for e in entries] == [
+        ("list_domains", "ok"),
+        ("submit_validation", "ok"),
+        ("submit_validation", "ok"),
+        ("list_domains", "ok"),
+    ]
+    assert (entries[3]["resubmitted"], entries[3]["expired_domains"]) == (2, ["b.example"])
+
+
+def test_scheduler_waits_for_interval(log_file, calls):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    _, step = scheduler(log_file)
+
+    step(START)
+    step(START + timedelta(days=2) - timedelta(seconds=1))
+    assert len(calls) == 1
+    step(START + timedelta(days=2))
+    assert len(calls) == 2
+    step(START + timedelta(days=3))
+    assert len(calls) == 2
+
+
+def test_scheduler_reads_changed_interval(log_file, settings_file, calls):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    _, step = scheduler(log_file)
+
+    step(START)
+    settings_file.write_text(json.dumps({"check_interval_days": 1}))
+    step(START + timedelta(days=1))
+    assert len(calls) == 2
+    settings_file.write_text(json.dumps({"check_interval_days": 5}))
+    step(START + timedelta(days=5))
+    assert len(calls) == 2
+    step(START + timedelta(days=6))
+    assert len(calls) == 3
+
+
+def test_scheduler_without_key_logs_once_then_runs_after_key_saved(log_file, settings_file, calls):
+    _, step = scheduler(log_file, key=None)
+
+    for minute in range(3):
+        step(START + timedelta(minutes=minute))
+
+    assert calls == []
+    [entry] = log_entries(log_file)
+    assert entry == {
+        "time": entry["time"],
+        "operation": "list_domains",
+        "status": None,
+        "outcome": "error",
+        "error": "API key is not set",
+    }
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    settings_file.write_text(json.dumps({"api_key": KEY}))
+    step(START + timedelta(minutes=3))
+    assert len(calls) == 1
+    assert log_entries(log_file)[-1]["outcome"] == "ok"
+
+
+def test_scheduler_api_error_is_logged_and_counts_as_run(log_file, calls):
+    calls.handler = raise_unauthorized
+    _, step = scheduler(log_file)
+
+    step(START)
+    step(START + timedelta(hours=1))
+
+    assert len(calls) == 1
+    [entry] = log_entries(log_file)
+    assert (entry["outcome"], entry["status"]) == ("error", 401)
+    assert KEY not in log_file.read_text()
+
+
+def test_scheduler_unexpected_exception_does_not_propagate(log_file, calls, monkeypatch):
+    def boom(url, key):
+        raise RuntimeError(KEY)
+
+    monkeypatch.setattr(certcentral, "check_domains", boom)
+    app, step = scheduler(log_file)
+
+    step(START)
+
+    [entry] = log_entries(log_file)
+    assert entry["error"] == "Unexpected error: RuntimeError"
+    assert KEY not in log_file.read_text()
+    assert not app.extensions["dcv_check_lock"].locked()
+
+
+def test_check_now_refused_while_check_running(log_file, calls):
+    app, client = make_client(log_file)
+
+    with app.extensions["dcv_check_lock"]:
+        response = post_check(app, client)
+
+    assert response.status_code == 303
+    assert calls == []
+    assert not log_file.exists()
+    assert "A check is already running" in client.get("/").get_data(as_text=True)

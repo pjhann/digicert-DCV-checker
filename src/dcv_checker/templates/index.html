@@ -10,6 +10,15 @@
       <button type="submit">Start now</button>
     </form>
     <p id="check-status" role="status"></p>
+    {% if running %}
+    <p id="scheduler-status">Automatic checks: <span class="running">Running</span></p>
+    <form id="stop-form" method="post" action="{{ url_for('stop') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Stop</button>
+    </form>
+    {% else %}
+    <p id="scheduler-status">Automatic checks: <span class="stopped">Stopped</span></p>
+    {% endif %}
     <script>
       const checkForm = document.getElementById("check-form");
       const checkStatus = document.getElementById("check-status");

@@ -189,6 +189,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             csrf_token=app.config["CSRF_TOKEN"],
             entries=entries,
             last_check=last_check(entries),
+            running=started,
         )
 
     @app.post("/check")
@@ -203,6 +204,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         finally:
             check_lock.release()
         flash(message)
+        return redirect(url_for("index"), 303)
+
+    @app.post("/stop", endpoint="stop")
+    def stop_checks():
+        check_csrf()
+        stop()
+        flash("Automatic checks stopped")
         return redirect(url_for("index"), 303)
 
     def run_check(key: str | None) -> str:
@@ -313,6 +321,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             last_auto = now
             started = True
 
+    def stop() -> None:
+        """Turn off automatic checks; a check already running finishes."""
+        nonlocal started
+        started = False
+
     def check_interval(settings: dict) -> int:
         interval = settings.get("check_interval_days")
         valid = type(interval) is int and 1 <= interval <= 365
@@ -355,6 +368,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.extensions["dcv_check_lock"] = check_lock
     app.extensions["dcv_scheduler"] = scheduler_step
     app.extensions["dcv_start"] = start
+    app.extensions["dcv_stop"] = stop
     if app.config["DCV_SCHEDULER"]:
         threading.Thread(target=scheduler_loop, name="dcv-scheduler", daemon=True).start()
     return app

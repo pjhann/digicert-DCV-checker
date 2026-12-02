@@ -654,6 +654,7 @@ def test_logged_out_redirects_to_login(log_file, settings_file, calls):
     for response in (
         client.get("/"),
         client.post("/check", data=csrf(app)),
+        client.post("/stop", data=csrf(app)),
         client.get("/settings"),
         client.post("/settings", data={**csrf(app), "api_key": "k", "check_interval_days": "5"}),
     ):
@@ -964,3 +965,109 @@ def test_check_now_refused_while_check_running(log_file, calls):
     assert calls == []
     assert not log_file.exists()
     assert "A check is already running" in client.get("/").get_data(as_text=True)
+
+
+STOPPED = '<span class="stopped">Stopped</span>'
+RUNNING = '<span class="running">Running</span>'
+
+
+def ok_listing(request):
+    return FakeResponse(json.dumps(listing(domain())).encode())
+
+
+def test_dashboard_shows_stopped_without_stop_button(log_file, calls):
+    _, client = make_client(log_file)
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert STOPPED in html
+    assert RUNNING not in html
+    assert 'id="stop-form"' not in html
+    assert ">Stop</button>" not in html
+
+
+def test_dashboard_shows_running_with_stop_button_after_start(log_file, calls):
+    calls.handler = ok_listing
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+    html = client.get("/").get_data(as_text=True)
+
+    assert RUNNING in html
+    assert STOPPED not in html
+    assert '<form id="stop-form" method="post" action="/stop">' in html
+    assert '<button type="submit">Stop</button>' in html
+
+
+def test_stop_turns_scheduler_off(log_file, calls):
+    calls.handler = ok_listing
+    app, client = make_client(log_file)
+    post_check(app, client)
+
+    response = client.post("/stop", data=csrf(app))
+
+    assert response.status_code == 303
+    assert response.location == "/"
+    html = client.get("/").get_data(as_text=True)
+    assert "Automatic checks stopped" in html
+    assert STOPPED in html
+    assert 'id="stop-form"' not in html
+    app.extensions["dcv_scheduler"](datetime.now(UTC) + timedelta(days=100))
+    assert len(calls) == 1
+
+
+def test_stop_while_stopped_is_harmless(log_file, calls):
+    app, client = make_client(log_file)
+
+    response = client.post("/stop", data=csrf(app))
+
+    assert response.status_code == 303
+    assert "Automatic checks stopped" in client.get("/").get_data(as_text=True)
+    assert calls == []
+
+
+def test_start_after_stop_times_schedule_from_new_press(log_file, calls):
+    calls.handler = ok_listing
+    app, client = make_client(log_file)
+    step = app.extensions["dcv_scheduler"]
+    post_check(app, client)
+    client.post("/stop", data=csrf(app))
+
+    before = datetime.now(UTC)
+    post_check(app, client)
+    after = datetime.now(UTC)
+    assert len(calls) == 2
+    step(before + timedelta(days=2) - timedelta(seconds=1))
+    assert len(calls) == 2
+    step(after + timedelta(days=2))
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("data", [{}, {"csrf_token": "wrong"}])
+def test_stop_rejects_bad_csrf_token(log_file, calls, data):
+    calls.handler = ok_listing
+    app, step = scheduler(log_file)
+    client = app.test_client()
+    login(app, client)
+    change_password(app, client)
+
+    assert client.post("/stop", data=data).status_code == 403
+    step(DUE)
+    assert len(calls) == 1
+
+
+def test_stop_get_not_allowed(log_file):
+    _, client = make_client(log_file)
+
+    assert client.get("/stop").status_code == 405
+
+
+def test_stop_does_not_touch_running_check(log_file, calls):
+    app, client = make_client(log_file)
+    lock = app.extensions["dcv_check_lock"]
+
+    with lock:
+        response = client.post("/stop", data=csrf(app))
+        assert lock.locked()
+
+    assert response.status_code == 303

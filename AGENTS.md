@@ -8,10 +8,10 @@ A small Python (3.12+) web app that runs in a Docker container. Requirements:
 API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint
 names and fields there; don't guess them. The check page (which resubmits
 expired domains with persistent DCV), API log, settings page and scheduled
-check exist. The scheduler stays idle until Start now is pressed; that state
-is kept in memory only. The schedule lives in the app process, so the
-Dockerfile keeps gunicorn at one worker (`--workers 1`); more workers would
-each run checks.
+check exist. The scheduler stays idle until Start now is pressed, and Stop
+turns it off again; that state is kept in memory only. The schedule lives in
+the app process, so the Dockerfile keeps gunicorn at one worker
+(`--workers 1`); more workers would each run checks.
 
 ## Layout
 

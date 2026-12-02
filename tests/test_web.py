@@ -531,6 +531,7 @@ def test_settings_page_defaults(log_file):
     assert '<input type="password" id="api_key" name="api_key" value=""' in html
     assert 'type="number" id="check_interval_days" name="check_interval_days"' in html
     assert 'value="2"' in html
+    assert "The app checks when it starts and then every 2 days." in html
     assert "API key: not set" in html
     assert 'type="hidden" name="csrf_token"' in html
     assert '<a href="/settings" aria-current="page">Settings</a>' in html
@@ -550,7 +551,10 @@ def test_settings_save_stores_key_without_showing_it(log_file, settings_file):
     assert "Settings saved" in html
     assert "API key: set" in html
     assert 'value="7"' in html
+    assert "every 7 days." in html
     assert "abc123" not in html
+    post_settings(app, client, check_interval_days="1")
+    assert "every 1 day." in client.get("/settings").get_data(as_text=True)
     html = client.get("/").get_data(as_text=True)
     assert "API key: set" in html
     assert "abc123" not in html

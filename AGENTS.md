@@ -7,13 +7,14 @@ A small Python (3.12+) web app that runs in a Docker container. Requirements:
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint
 names and fields there; don't guess them. The check page (which resubmits
-expired domains with persistent DCV), API log and settings page exist;
-scheduling is not implemented yet.
+expired domains with persistent DCV), API log, settings page and scheduled
+check exist. The schedule lives in the app process, so the Dockerfile keeps
+gunicorn at one worker (`--workers 1`); more workers would each run checks.
 
 ## Layout
 
-- `src/dcv_checker/`: application code (Flask app factory, login, check page
-  and settings page in `web.py`, CertCentral client that lists domains and submits validation in `certcentral.py`,
+- `src/dcv_checker/`: application code (Flask app factory, login, check page,
+  settings page and the background scheduler thread in `web.py`, CertCentral client that lists domains and submits validation in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
   `logs/api.log`). Settings (saved API key, check interval) are stored as JSON

@@ -194,6 +194,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.post("/check")
     def check():
         check_csrf()
+        start(datetime.now(UTC))
         if not check_lock.acquire(blocking=False):
             flash("A check is already running")
             return redirect(url_for("index"), 303)
@@ -205,7 +206,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("index"), 303)
 
     def run_check(key: str | None) -> str:
-        """One check shared by "Check now" and the scheduler; the caller holds check_lock."""
+        """One check shared by "Start now" and the scheduler; the caller holds check_lock."""
         log = {"operation": "list_domains"}
         if not key:
             message = "API key is not set"
@@ -301,7 +302,15 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     check_lock = threading.Lock()
     last_auto: datetime | None = None
+    started = False
     key_missing_logged = False
+
+    def start(now: datetime) -> None:
+        """Turn on automatic checks, timed from the first press only."""
+        nonlocal started, last_auto
+        if not started:
+            started = True
+            last_auto = now
 
     def check_interval(settings: dict) -> int:
         interval = settings.get("check_interval_days")
@@ -312,6 +321,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         """One wake-up of the scheduler: run an automatic check when it is due."""
         nonlocal last_auto, key_missing_logged
         try:
+            if not started:
+                return
             settings = read_settings()
             if last_auto and now - last_auto < timedelta(days=check_interval(settings)):
                 return
@@ -342,6 +353,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     app.extensions["dcv_check_lock"] = check_lock
     app.extensions["dcv_scheduler"] = scheduler_step
+    app.extensions["dcv_start"] = start
     if app.config["DCV_SCHEDULER"]:
         threading.Thread(target=scheduler_loop, name="dcv-scheduler", daemon=True).start()
     return app

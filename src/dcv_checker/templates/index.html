@@ -7,7 +7,7 @@
     <p>API key: {{ "set" if key_set else "not set" }}</p>
     <form method="post" action="{{ url_for('check') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Check now</button>
+      <button type="submit">Start now</button>
     </form>
     <p>Expired domains are resubmitted with persistent DCV.</p>
   </section>

@@ -744,16 +744,36 @@ def test_passwords_never_stored_in_plaintext(log_file, calls):
         assert NEW not in content
 
 
-def test_generated_password_is_printed_once(log_file, capsys):
+def test_default_password_forces_change(log_file):
     app, client = new_client(log_file, DCV_ADMIN_PASSWORD=None)
-    out = capsys.readouterr().out
-    assert "admin" in out
-    password = out.strip().rsplit(" ", 1)[-1]
 
-    assert login(app, client, password=password).status_code == 303
-    assert password not in auth_text(log_file)
+    assert login(app, client, password="Change-me").status_code == 303
+    assert client.get("/").location == "/password"
+
+
+def test_default_password_warning_hides_password(log_file, capsys):
+    new_client(log_file, DCV_ADMIN_PASSWORD=None)
+    out = capsys.readouterr().out
+
+    assert "admin" in out
+    assert "default password" in out
+    assert "Change-me" not in out
+    assert "Change-me" not in auth_text(log_file)
     new_client(log_file, DCV_ADMIN_PASSWORD=None)
     assert capsys.readouterr().out == ""
+
+
+def test_changed_password_survives_restart(log_file, capsys):
+    app, client = new_client(log_file, DCV_ADMIN_PASSWORD=None)
+    login(app, client, password="Change-me")
+    assert change_password(app, client, current="Change-me").status_code == 303
+    capsys.readouterr()
+
+    app, client = new_client(log_file, DCV_ADMIN_PASSWORD=None)
+
+    assert capsys.readouterr().out == ""
+    assert login(app, client, password="Change-me").status_code == 401
+    assert login(app, client, password=NEW).status_code == 303
 
 
 @pytest.mark.parametrize("path", ["/login", "/password", "/logout"])

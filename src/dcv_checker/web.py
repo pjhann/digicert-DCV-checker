@@ -18,6 +18,7 @@ RECENT_ENTRIES = 20
 DEFAULT_INTERVAL_DAYS = 2
 INTERVAL_ERROR = "Check interval must be a whole number from 1 to 365"
 MIN_PASSWORD_LENGTH = 12
+DEFAULT_PASSWORD = "Change-me"
 OPEN_ENDPOINTS = ("health", "login", "static")
 SCHEDULER_WAKE_SECONDS = 60
 
@@ -59,9 +60,12 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not auth_file.exists():
         initial = app.config["DCV_ADMIN_PASSWORD"]
         if not initial:
-            initial = secrets.token_urlsafe()
+            initial = DEFAULT_PASSWORD
             user = app.config["DCV_ADMIN_USER"]
-            print(f"Generated initial password for {user}: {initial}", flush=True)
+            print(
+                f"WARNING: {user} is using the default password; change it right away",
+                flush=True,
+            )
         save_auth(initial, must_change=True)
 
     def write_log(**fields) -> None:

@@ -5,10 +5,27 @@
     <h2>Check</h2>
     <p>API URL: <code>{{ api_url }}</code></p>
     <p>API key: {{ "set" if key_set else "not set" }}</p>
-    <form method="post" action="{{ url_for('check') }}">
+    <form id="check-form" method="post" action="{{ url_for('check') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button type="submit">Start now</button>
     </form>
+    <p id="check-status" role="status"></p>
+    <script>
+      const checkForm = document.getElementById("check-form");
+      const checkStatus = document.getElementById("check-status");
+      const checkButton = checkForm.querySelector("button");
+      checkForm.addEventListener("submit", () => {
+        checkStatus.textContent = "Check running...";
+        checkButton.disabled = true;
+      });
+      // Reset a page restored from the back/forward cache.
+      window.addEventListener("pageshow", (event) => {
+        if (event.persisted) {
+          checkStatus.textContent = "";
+          checkButton.disabled = false;
+        }
+      });
+    </script>
     <p>Expired domains are resubmitted with persistent DCV.</p>
   </section>
 

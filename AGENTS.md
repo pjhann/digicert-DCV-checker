@@ -14,7 +14,8 @@ gunicorn at one worker (`--workers 1`); more workers would each run checks.
 ## Layout
 
 - `src/dcv_checker/`: application code (Flask app factory, login, check page,
-  settings page and the background scheduler thread in `web.py`, CertCentral client that lists domains and submits validation in `certcentral.py`,
+  settings page and the background scheduler thread in `web.py`, CertCentral
+  client that lists domains and submits validation in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
   `logs/api.log`). Settings (saved API key, check interval) are stored as JSON

@@ -309,8 +309,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         """Turn on automatic checks, timed from the first press only."""
         nonlocal started, last_auto
         if not started:
-            started = True
+            # Set the schedule first: the scheduler thread reads started without the lock.
             last_auto = now
+            started = True
 
     def check_interval(settings: dict) -> int:
         interval = settings.get("check_interval_days")

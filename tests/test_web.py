@@ -126,7 +126,8 @@ def test_page_renders_without_api_call(log_file, calls):
     assert certcentral.DEFAULT_API_URL in html
     assert "API key: set" in html
     assert KEY not in html
-    assert "Check now" in html
+    assert "Start now" in html
+    assert "Check now" not in html
     assert "No API calls yet" in html
     assert 'aria-current="page"' in html
     assert '<a href="/" aria-current="page">Dashboard</a>' in html
@@ -531,7 +532,7 @@ def test_settings_page_defaults(log_file):
     assert '<input type="password" id="api_key" name="api_key" value=""' in html
     assert 'type="number" id="check_interval_days" name="check_interval_days"' in html
     assert 'value="2"' in html
-    assert "The app checks when it starts and then every 2 days." in html
+    assert "The app checks when Start now is pressed and then every 2 days." in html
     assert "API key: not set" in html
     assert 'type="hidden" name="csrf_token"' in html
     assert '<a href="/settings" aria-current="page">Settings</a>' in html
@@ -720,7 +721,8 @@ def test_change_password_success(log_file):
     page = client.get("/")
     html = page.get_data(as_text=True)
     assert page.status_code == 200
-    assert "Check now" in html
+    assert "Start now" in html
+    assert "Check now" not in html
     assert "Password changed" in html
     assert '<a href="/password">Password</a>' in html
     assert "Log out" in html
@@ -796,10 +798,12 @@ def test_logout_ends_session(log_file):
 
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
+DUE = START + timedelta(days=2)
 
 
 def scheduler(log_file, key=KEY):
     app = create_app(config(log_file, DIGICERT_API_KEY=key))
+    app.extensions["dcv_start"](START)
     return app, app.extensions["dcv_scheduler"]
 
 
@@ -815,7 +819,9 @@ def test_scheduler_first_step_runs_same_check_as_check_now(log_file, calls):
     calls.handler = api([listing(a, domain(name="ok.example"), b), listing(domain(), b)])
     _, step = scheduler(log_file)
 
-    step(START)
+    step(DUE - timedelta(seconds=1))
+    assert calls == []
+    step(DUE)
 
     assert [c.get_method() for c in calls] == ["GET", "POST", "POST", "GET"]
     entries = log_entries(log_file)
@@ -833,11 +839,13 @@ def test_scheduler_waits_for_interval(log_file, calls):
     _, step = scheduler(log_file)
 
     step(START)
-    step(START + timedelta(days=2) - timedelta(seconds=1))
+    step(DUE - timedelta(seconds=1))
+    assert calls == []
+    step(DUE)
     assert len(calls) == 1
-    step(START + timedelta(days=2))
-    assert len(calls) == 2
-    step(START + timedelta(days=3))
+    step(DUE + timedelta(days=2) - timedelta(seconds=1))
+    assert len(calls) == 1
+    step(DUE + timedelta(days=2))
     assert len(calls) == 2
 
 
@@ -845,22 +853,21 @@ def test_scheduler_reads_changed_interval(log_file, settings_file, calls):
     calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
     _, step = scheduler(log_file)
 
-    step(START)
     settings_file.write_text(json.dumps({"check_interval_days": 1}))
     step(START + timedelta(days=1))
-    assert len(calls) == 2
+    assert len(calls) == 1
     settings_file.write_text(json.dumps({"check_interval_days": 5}))
     step(START + timedelta(days=5))
-    assert len(calls) == 2
+    assert len(calls) == 1
     step(START + timedelta(days=6))
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_scheduler_without_key_logs_once_then_runs_after_key_saved(log_file, settings_file, calls):
     _, step = scheduler(log_file, key=None)
 
     for minute in range(3):
-        step(START + timedelta(minutes=minute))
+        step(DUE + timedelta(minutes=minute))
 
     assert calls == []
     [entry] = log_entries(log_file)
@@ -873,7 +880,7 @@ def test_scheduler_without_key_logs_once_then_runs_after_key_saved(log_file, set
     }
     calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
     settings_file.write_text(json.dumps({"api_key": KEY}))
-    step(START + timedelta(minutes=3))
+    step(DUE + timedelta(minutes=3))
     assert len(calls) == 1
     assert log_entries(log_file)[-1]["outcome"] == "ok"
 
@@ -882,8 +889,8 @@ def test_scheduler_api_error_is_logged_and_counts_as_run(log_file, calls):
     calls.handler = raise_unauthorized
     _, step = scheduler(log_file)
 
-    step(START)
-    step(START + timedelta(hours=1))
+    step(DUE)
+    step(DUE + timedelta(hours=1))
 
     assert len(calls) == 1
     [entry] = log_entries(log_file)
@@ -898,12 +905,44 @@ def test_scheduler_unexpected_exception_does_not_propagate(log_file, calls, monk
     monkeypatch.setattr(certcentral, "check_domains", boom)
     app, step = scheduler(log_file)
 
-    step(START)
+    step(DUE)
 
     [entry] = log_entries(log_file)
     assert entry["error"] == "Unexpected error: RuntimeError"
     assert KEY not in log_file.read_text()
     assert not app.extensions["dcv_check_lock"].locked()
+
+
+def test_scheduler_idle_until_started(log_file, calls):
+    app = create_app(config(log_file, DIGICERT_API_KEY=KEY))
+    step = app.extensions["dcv_scheduler"]
+
+    for days in (0, 2, 100):
+        step(START + timedelta(days=days))
+
+    assert calls == []
+    assert not log_file.exists()
+
+
+def test_check_now_starts_scheduler(log_file, calls):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+    assert len(calls) == 1
+    app.extensions["dcv_scheduler"](datetime.now(UTC) + timedelta(days=2))
+
+    assert len(calls) == 2
+
+
+def test_second_start_keeps_schedule(log_file, calls):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    app, step = scheduler(log_file)
+
+    app.extensions["dcv_start"](START + timedelta(days=1))
+    step(DUE)
+
+    assert len(calls) == 1
 
 
 def test_check_now_refused_while_check_running(log_file, calls):

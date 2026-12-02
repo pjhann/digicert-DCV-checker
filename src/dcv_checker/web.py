@@ -4,7 +4,9 @@ import hmac
 import json
 import os
 import secrets
-from datetime import UTC, datetime
+import threading
+import traceback
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
@@ -17,6 +19,7 @@ DEFAULT_INTERVAL_DAYS = 2
 INTERVAL_ERROR = "Check interval must be a whole number from 1 to 365"
 MIN_PASSWORD_LENGTH = 12
 OPEN_ENDPOINTS = ("health", "login", "static")
+SCHEDULER_WAKE_SECONDS = 60
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -29,6 +32,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         DCV_ADMIN_USER=os.environ.get("DCV_ADMIN_USER") or "admin",
         DCV_ADMIN_PASSWORD=os.environ.get("DCV_ADMIN_PASSWORD") or None,
         DCV_AUTH_FILE=os.environ.get("DCV_AUTH_FILE") or "data/auth.json",
+        DCV_SCHEDULER=True,
         SECRET_KEY=secrets.token_hex(),
         CSRF_TOKEN=secrets.token_urlsafe(),
         SESSION_COOKIE_SAMESITE="Lax",
@@ -186,33 +190,42 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.post("/check")
     def check():
         check_csrf()
+        if not check_lock.acquire(blocking=False):
+            flash("A check is already running")
+            return redirect(url_for("index"), 303)
+        try:
+            message = run_check(api_key(read_settings()))
+        finally:
+            check_lock.release()
+        flash(message)
+        return redirect(url_for("index"), 303)
+
+    def run_check(key: str | None) -> str:
+        """One check shared by "Check now" and the scheduler; the caller holds check_lock."""
         log = {"operation": "list_domains"}
-        key = api_key(read_settings())
         if not key:
             message = "API key is not set"
             write_log(**log, status=None, outcome="error", error=message)
-        else:
-            try:
-                checked, expired, status = certcentral.check_domains(
-                    app.config["DIGICERT_API_URL"], key
-                )
-            except certcentral.CheckError as error:
-                message = str(error)
-                write_log(**log, status=error.status, outcome="error", error=message)
-            else:
-                message = f"Checked {checked} domains, {len(expired)} expired"
-                write_log(
-                    **log,
-                    status=status,
-                    outcome="ok",
-                    checked=checked,
-                    expired=len(expired),
-                    expired_domains=[domain["name"] for domain in expired],
-                )
-                if expired:
-                    message = resubmit_and_recheck(key, message, expired)
-        flash(message)
-        return redirect(url_for("index"), 303)
+            return message
+        try:
+            checked, expired, status = certcentral.check_domains(
+                app.config["DIGICERT_API_URL"], key
+            )
+        except certcentral.CheckError as error:
+            write_log(**log, status=error.status, outcome="error", error=str(error))
+            return str(error)
+        message = f"Checked {checked} domains, {len(expired)} expired"
+        write_log(
+            **log,
+            status=status,
+            outcome="ok",
+            checked=checked,
+            expired=len(expired),
+            expired_domains=[domain["name"] for domain in expired],
+        )
+        if expired:
+            message = resubmit_and_recheck(key, message, expired)
+        return message
 
     def resubmit_and_recheck(key: str, message: str, expired: list[dict]) -> str:
         url = app.config["DIGICERT_API_URL"]
@@ -282,4 +295,49 @@ def create_app(test_config: dict | None = None) -> Flask:
         flash("Settings saved")
         return redirect(url_for("settings"), 303)
 
+    check_lock = threading.Lock()
+    last_auto: datetime | None = None
+    key_missing_logged = False
+
+    def check_interval(settings: dict) -> int:
+        interval = settings.get("check_interval_days")
+        valid = type(interval) is int and 1 <= interval <= 365
+        return interval if valid else DEFAULT_INTERVAL_DAYS
+
+    def scheduler_step(now: datetime) -> None:
+        """One wake-up of the scheduler: run an automatic check when it is due."""
+        nonlocal last_auto, key_missing_logged
+        try:
+            settings = read_settings()
+            if last_auto and now - last_auto < timedelta(days=check_interval(settings)):
+                return
+            key = api_key(settings)
+            if not key:
+                # Stay due so the check runs at the first wake-up after a key is saved.
+                if not key_missing_logged:
+                    run_check(None)
+                    key_missing_logged = True
+                return
+            last_auto = now
+            key_missing_logged = False
+            with check_lock:
+                run_check(key)
+        except Exception as error:  # noqa: BLE001 - nothing may stop the scheduler loop
+            try:
+                # Log only the type: an unexpected message could carry account data.
+                message = f"Unexpected error: {type(error).__name__}"
+                write_log(operation="list_domains", status=None, outcome="error", error=message)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+
+    def scheduler_loop() -> None:
+        wake = threading.Event()
+        while True:
+            scheduler_step(datetime.now(UTC))
+            wake.wait(SCHEDULER_WAKE_SECONDS)
+
+    app.extensions["dcv_check_lock"] = check_lock
+    app.extensions["dcv_scheduler"] = scheduler_step
+    if app.config["DCV_SCHEDULER"]:
+        threading.Thread(target=scheduler_loop, name="dcv-scheduler", daemon=True).start()
     return app

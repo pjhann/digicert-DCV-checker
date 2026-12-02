@@ -9,4 +9,4 @@ RUN useradd --create-home app && mkdir -p /app/logs /app/data && chown app /app/
 USER app
 
 EXPOSE 8000
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "dcv_checker.web:create_app()"]
+CMD ["gunicorn", "--workers", "1", "--bind", "0.0.0.0:8000", "dcv_checker.web:create_app()"]

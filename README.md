@@ -9,7 +9,8 @@ dashboard at `/` runs a domain validation check on demand ("Check now"),
 resubmits expired domains with the persistent DCV method (`persistent-txt`),
 rechecks, lists the domains still expired and shows recent API calls from the
 log (`logs/api.log`). The Settings page at `/settings` saves the API key and a
-check interval. Only the scheduled check is not implemented yet.
+check interval. The app also runs the same check automatically when it
+starts and then every check interval (default two days).
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 

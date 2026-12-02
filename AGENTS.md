@@ -20,8 +20,9 @@ the app process, so the Dockerfile keeps gunicorn at one worker
   client that lists domains and submits validation in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
-  `logs/api.log`). Settings (saved API key, check interval) are stored as JSON
-  in `DCV_SETTINGS_FILE` (default `data/settings.json`). The single user's
+  `logs/api.log`). Settings (saved API key, check interval, time zone) are stored
+  as JSON in `DCV_SETTINGS_FILE` (default `data/settings.json`). Dashboard
+  times are shown in that time zone; the log stays in UTC. The single user's
   password hash is in `DCV_AUTH_FILE` (default `data/auth.json`).
 - `tests/`: pytest tests
 - `factory/`, `.claude/`: the software factory

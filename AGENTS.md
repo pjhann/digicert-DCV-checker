@@ -61,8 +61,8 @@ Validation (same as `factory/checks.sh`):
 intake → spec → build → gate → review → approve, one PR per issue. State is in
 `factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
 `factory/checks.sh`. Dashboard:
-`cd factory && python -m http.server --bind 127.0.0.1`, then open
-http://localhost:8000/dashboard.html.
+`cd factory && python -m http.server 8001 --bind 127.0.0.1`, then open
+http://localhost:8001/dashboard.html (8000 is the app's Docker port).
 
 Each job works in its own git worktree, a full checkout of the repo at
 `.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't

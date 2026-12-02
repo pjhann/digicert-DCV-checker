@@ -41,7 +41,7 @@
   <section class="card">
     <h2>Last check</h2>
     {% if last_check %}
-    <p>{{ last_check.time[:19] | replace("T", " ") }} UTC: {{ last_check.checked }} checked, {{ last_check.expired }} expired</p>
+    <p>{{ last_check.time | local_time(zone) }} {{ zone }}: {{ last_check.checked }} checked, {{ last_check.expired }} expired</p>
     {% if last_check.expired_domains is defined %}
     {% if last_check.expired_domains %}
     <ul>
@@ -64,12 +64,12 @@
     <div class="scroll" tabindex="0" role="region" aria-label="Recent API calls table">
     <table>
       <thead>
-        <tr><th>Time (UTC)</th><th>Operation</th><th>HTTP</th><th>Result</th></tr>
+        <tr><th>Time ({{ zone }})</th><th>Operation</th><th>HTTP</th><th>Result</th></tr>
       </thead>
       <tbody>
         {% for entry in entries %}
         <tr>
-          <td>{{ entry.time[:19] | replace("T", " ") }}</td>
+          <td>{{ entry.time | local_time(zone) }}</td>
           <td>{{ entry.operation }}</td>
           <td>{{ entry.status if entry.status is not none else "-" }}</td>
           {% if entry.operation == "submit_validation" and entry.outcome == "ok" %}

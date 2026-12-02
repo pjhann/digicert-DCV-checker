@@ -14,6 +14,13 @@
       <label for="check_interval_days">Check interval (days)</label>
       <input type="number" id="check_interval_days" name="check_interval_days" min="1" max="365" required value="{{ interval }}" aria-describedby="interval_note">
       <p id="interval_note">The app checks when Start now is pressed and then every {{ interval }} day{{ "s" if interval != 1 }}.</p>
+      <label for="time_zone">Time zone</label>
+      <select id="time_zone" name="time_zone" aria-describedby="time_zone_note">
+        {% for name in zones %}
+        <option{{ " selected" if name == zone }}>{{ name }}</option>
+        {% endfor %}
+      </select>
+      <p id="time_zone_note">Dashboard times are shown in this time zone.</p>
       <button type="submit">Save</button>
     </form>
   </section>

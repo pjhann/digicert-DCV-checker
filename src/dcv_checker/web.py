@@ -8,6 +8,7 @@ import threading
 import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, available_timezones
 
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -17,6 +18,8 @@ from dcv_checker import certcentral
 RECENT_ENTRIES = 20
 DEFAULT_INTERVAL_DAYS = 2
 INTERVAL_ERROR = "Check interval must be a whole number from 1 to 365"
+TIME_ZONES = sorted(available_timezones())
+TIME_ZONE_ERROR = "Unknown time zone"
 MIN_PASSWORD_LENGTH = 12
 DEFAULT_PASSWORD = "Change-me"
 OPEN_ENDPOINTS = ("health", "login", "static")
@@ -104,6 +107,20 @@ def create_app(test_config: dict | None = None) -> Flask:
     def api_key(settings: dict) -> str | None:
         return settings.get("api_key") or app.config["DIGICERT_API_KEY"]
 
+    def time_zone(settings: dict) -> str:
+        zone = settings.get("time_zone")
+        return zone if isinstance(zone, str) and zone in TIME_ZONES else "UTC"
+
+    @app.template_filter("local_time")
+    def local_time(value, zone: str) -> str:
+        try:
+            moment = datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            return value or ""  # show a broken log time as is instead of breaking the page
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.astimezone(ZoneInfo(zone)).strftime("%Y-%m-%d %H:%M:%S")
+
     def check_csrf() -> None:
         token = request.form.get("csrf_token", "").encode()
         if not hmac.compare_digest(token, app.config["CSRF_TOKEN"].encode()):
@@ -182,10 +199,12 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.get("/")
     def index():
         entries = recent_entries()
+        settings = read_settings()
         return render_template(
             "index.html",
             api_url=app.config["DIGICERT_API_URL"],
-            key_set=bool(api_key(read_settings())),
+            key_set=bool(api_key(settings)),
+            zone=time_zone(settings),
             csrf_token=app.config["CSRF_TOKEN"],
             entries=entries,
             last_check=last_check(entries),
@@ -282,6 +301,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             "settings.html",
             key_set=bool(api_key(settings)),
             interval=settings.get("check_interval_days", DEFAULT_INTERVAL_DAYS),
+            zones=TIME_ZONES,
+            zone=time_zone(settings),
             csrf_token=app.config["CSRF_TOKEN"],
             error=error,
         )
@@ -301,7 +322,12 @@ def create_app(test_config: dict | None = None) -> Flask:
             interval = None
         if interval is None or not 1 <= interval <= 365:
             return render_settings(current, INTERVAL_ERROR, 400)
+        zone = request.form.get("time_zone")
+        if zone is not None and zone not in TIME_ZONES:
+            return render_settings(current, TIME_ZONE_ERROR, 400)
         new = {**current, "check_interval_days": interval}
+        if zone is not None:
+            new["time_zone"] = zone
         if key := request.form.get("api_key", "").strip():
             new["api_key"] = key
         write_settings(new)

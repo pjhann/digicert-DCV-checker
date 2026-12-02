@@ -640,6 +640,120 @@ def test_corrupt_settings_file_uses_defaults(log_file, settings_file):
     assert 'value="2"' in html
 
 
+def write_log_entries(log_file, *entries):
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_file.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+
+
+def listed(time):
+    return {
+        "time": time,
+        "operation": "list_domains",
+        "status": 200,
+        "outcome": "ok",
+        "checked": 5,
+        "expired": 0,
+    }
+
+
+def test_time_zone_defaults_to_utc(log_file):
+    write_log_entries(log_file, listed("2026-01-15T09:00:00+00:00"))
+    _, client = make_client(log_file)
+
+    response = client.get("/settings")
+
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert '<select id="time_zone" name="time_zone"' in html
+    assert "<option>Europe/Helsinki</option>" in html
+    assert "<option selected>UTC</option>" in html
+    html = client.get("/").get_data(as_text=True)
+    assert "Time (UTC)" in html
+    assert "<td>2026-01-15 09:00:00</td>" in html
+    assert "2026-01-15 09:00:00 UTC: 5 checked, 0 expired" in html
+
+
+def test_settings_saves_time_zone(log_file, settings_file):
+    app, client = make_client(log_file)
+
+    response = post_settings(app, client, check_interval_days="2", time_zone="Europe/Helsinki")
+
+    assert response.status_code == 303
+    assert json.loads(settings_file.read_text())["time_zone"] == "Europe/Helsinki"
+    html = client.get("/settings").get_data(as_text=True)
+    assert "<option selected>Europe/Helsinki</option>" in html
+    assert "<option selected>UTC</option>" not in html
+    post_settings(app, client, check_interval_days="3")
+    assert json.loads(settings_file.read_text())["time_zone"] == "Europe/Helsinki"
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("zone", ["Mars/Base", ""])
+def test_settings_rejects_unknown_time_zone(log_file, settings_file, zone, saved):
+    app, client = make_client(log_file)
+    if saved:
+        post_settings(app, client, check_interval_days="7", time_zone="Europe/Helsinki")
+    before = settings_file.read_text() if saved else None
+
+    response = post_settings(app, client, check_interval_days="2", time_zone=zone)
+
+    assert response.status_code == 400
+    assert "Unknown time zone" in response.get_data(as_text=True)
+    if saved:
+        assert settings_file.read_text() == before
+    else:
+        assert not settings_file.exists()
+
+
+@pytest.mark.parametrize("zone", ["Not/AZone", 5])
+def test_invalid_stored_time_zone_falls_back_to_utc(log_file, settings_file, zone):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text(json.dumps({"time_zone": zone}))
+    write_log_entries(log_file, listed("2026-01-15T09:00:00+00:00"))
+    _, client = make_client(log_file)
+
+    settings_page = client.get("/settings")
+    dashboard = client.get("/")
+
+    assert settings_page.status_code == 200
+    assert "<option selected>UTC</option>" in settings_page.get_data(as_text=True)
+    assert dashboard.status_code == 200
+    assert "Time (UTC)" in dashboard.get_data(as_text=True)
+
+
+def test_dashboard_converts_times_with_daylight_saving(log_file, settings_file):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text(json.dumps({"time_zone": "Europe/Helsinki"}))
+    winter = {**listed("2026-01-15T09:00:00+00:00"), "outcome": "error", "error": "x"}
+    write_log_entries(log_file, winter, listed("2026-07-01T09:00:00+00:00"))
+    _, client = make_client(log_file)
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert "<td>2026-07-01 12:00:00</td>" in html
+    assert "<td>2026-01-15 11:00:00</td>" in html
+    assert "Time (Europe/Helsinki)" in html
+    assert "2026-07-01 12:00:00 Europe/Helsinki:" in html
+    assert "Time (UTC)" not in html
+
+
+def test_dashboard_survives_malformed_log_time(log_file):
+    write_log_entries(
+        log_file,
+        {**listed("garbage"), "outcome": "error", "error": "x"},
+        {"operation": "list_domains", "outcome": "error", "error": "x"},
+        listed("2026-01-15T09:00:00"),
+    )
+    _, client = make_client(log_file)
+
+    response = client.get("/")
+
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert "<td>garbage</td>" in html
+    assert "2026-01-15 09:00:00 UTC:" in html
+
+
 def auth_text(log_file):
     return log_file.with_name("auth.json").read_text()
 

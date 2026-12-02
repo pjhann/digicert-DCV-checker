@@ -29,9 +29,11 @@ Settings are kept in the `data` volume and the API log in the `logs` volume.
 ## Login
 
 There is one user, `admin` unless `DCV_ADMIN_USER` is set. The first password
-is `DCV_ADMIN_PASSWORD`; when that is unset, the app generates one on first
-start and prints it once, so read it with `docker compose logs app`. You must
+is `DCV_ADMIN_PASSWORD`; when that is unset, it is `Change-me`. You must
 change it on first login. Only its hash is stored, in `data/auth.json` on the
 `data` volume.
+
+Don't expose the app beyond `127.0.0.1`, or on any network, until the first
+password has been changed.
 
 Development setup and checks are in [AGENTS.md](AGENTS.md).

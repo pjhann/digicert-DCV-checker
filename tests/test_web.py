@@ -136,6 +136,15 @@ def test_page_renders_without_api_call(log_file, calls):
     assert "No completed check yet" in html
 
 
+def test_page_has_check_running_indicator(log_file, calls):
+    _, client = make_client(log_file)
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert '<p id="check-status" role="status"></p>' in html
+    assert "Check running..." in html
+
+
 def test_page_shows_key_not_set(log_file, calls):
     _, client = make_client(log_file, key=None)
 

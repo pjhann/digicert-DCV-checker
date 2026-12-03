@@ -1256,3 +1256,141 @@ def test_stop_does_not_touch_running_check(log_file, calls):
         assert lock.locked()
 
     assert response.status_code == 303
+
+
+def save_excluded(settings_file, value):
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps({"excluded_domains": value}))
+
+
+def excluded_pair():
+    gone = {**domain(ov_status="expired", name="example.com"), "id": 1}
+    keep = {**domain(ov_status="expired", name="keep.test"), "id": 2}
+    return gone, keep
+
+
+def test_settings_page_shows_excluded_domains_field(log_file):
+    _, client = make_client(log_file)
+
+    html = client.get("/settings").get_data(as_text=True)
+
+    assert '<label for="excluded_domains">Excluded domains</label>' in html
+    assert '<textarea id="excluded_domains" name="excluded_domains"' in html
+    assert 'aria-describedby="excluded_domains_note"' in html
+    assert "Enter one domain per line." in html
+    assert "subdomains are not covered" in html
+
+
+def test_settings_saves_normalised_excluded_domains(log_file, settings_file):
+    app, client = make_client(log_file)
+
+    response = post_settings(
+        app,
+        client,
+        check_interval_hours="48",
+        excluded_domains="  Example.com\n\nexample.com\nother.test \n",
+    )
+
+    assert response.status_code == 303
+    saved = json.loads(settings_file.read_text())
+    assert saved["excluded_domains"] == ["example.com", "other.test"]
+    html = client.get("/settings").get_data(as_text=True)
+    assert 'aria-describedby="excluded_domains_note">example.com\nother.test</textarea>' in html
+
+
+def test_settings_clears_or_keeps_excluded_domains(log_file, settings_file):
+    app, client = make_client(log_file)
+    post_settings(app, client, check_interval_hours="48", excluded_domains="example.com")
+
+    post_settings(app, client, check_interval_hours="48")
+    assert json.loads(settings_file.read_text())["excluded_domains"] == ["example.com"]
+
+    post_settings(app, client, check_interval_hours="48", excluded_domains=" \n")
+    assert json.loads(settings_file.read_text())["excluded_domains"] == []
+
+
+def test_settings_bad_interval_does_not_save_excluded_domains(log_file, settings_file):
+    app, client = make_client(log_file)
+
+    response = post_settings(app, client, check_interval_hours="0", excluded_domains="a.test")
+
+    assert response.status_code == 400
+    assert not settings_file.exists()
+
+
+@pytest.mark.parametrize("value", ["oops", [1, None]])
+def test_corrupt_excluded_domains_are_ignored(log_file, settings_file, calls, value):
+    save_excluded(settings_file, value)
+    calls.handler = api([listing(domain())])
+    app, client = make_client(log_file)
+
+    response = client.get("/settings")
+    assert response.status_code == 200
+    assert 'aria-describedby="excluded_domains_note"></textarea>' in response.get_data(as_text=True)
+    post_check(app, client)
+
+    entry = log_entries(log_file)[0]
+    assert (entry["outcome"], entry["checked"], entry["expired"]) == ("ok", 1, 0)
+
+
+def test_check_skips_excluded_domains(log_file, settings_file, calls):
+    save_excluded(settings_file, ["example.com"])
+    gone, keep = excluded_pair()
+    calls.handler = api([listing(gone, keep), listing(gone, domain(name="keep.test"))])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    posts = [c.full_url for c in calls if c.get_method() == "POST"]
+    assert posts == [f"{certcentral.DEFAULT_API_URL}/domain/2/validation"]
+    entries = log_entries(log_file)
+    first, recheck = entries[0], entries[-1]
+    assert (first["checked"], first["expired"], first["expired_domains"]) == (1, 1, ["keep.test"])
+    assert (recheck["checked"], recheck["expired"], recheck["expired_domains"]) == (1, 0, [])
+    assert "example.com" not in log_file.read_text()
+
+
+def test_check_paginates_past_excluded_domains(log_file, settings_file, calls):
+    save_excluded(settings_file, ["example.com"])
+    gone, _ = excluded_pair()
+    pages = [
+        {"domains": [gone], "page": {"total": 2}},
+        {"domains": [domain(name="keep.test")], "page": {"total": 2}},
+    ]
+    calls.handler = api(pages)
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [parse_qs(urlparse(c.full_url).query)["offset"] for c in calls] == [["0"], ["1"]]
+    assert log_entries(log_file)[0]["checked"] == 1
+
+
+def test_exclusion_ignores_case_and_not_subdomains(log_file, settings_file, calls):
+    save_excluded(settings_file, ["example.com"])
+    upper = {**domain(ov_status="expired", name="EXAMPLE.COM"), "id": 1}
+    sub = {**domain(ov_status="expired", name="sub.example.com"), "id": 3}
+    calls.handler = api([listing(upper, sub), listing(upper)])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    posts = [c.full_url for c in calls if c.get_method() == "POST"]
+    assert posts == [f"{certcentral.DEFAULT_API_URL}/domain/3/validation"]
+    first = log_entries(log_file)[0]
+    assert (first["checked"], first["expired_domains"]) == (1, ["sub.example.com"])
+
+
+def test_scheduler_skips_excluded_domains(log_file, settings_file, calls):
+    save_excluded(settings_file, ["example.com"])
+    gone, keep = excluded_pair()
+    calls.handler = api([listing(gone, keep), listing(gone)])
+    _, step = scheduler(log_file)
+
+    step(DUE)
+
+    posts = [c.full_url for c in calls if c.get_method() == "POST"]
+    assert posts == [f"{certcentral.DEFAULT_API_URL}/domain/2/validation"]
+    entries = log_entries(log_file)
+    assert (entries[0]["checked"], entries[0]["expired_domains"]) == (1, ["keep.test"])
+    assert (entries[-1]["checked"], entries[-1]["expired_domains"]) == (0, [])

@@ -1,6 +1,7 @@
 """CertCentral client: lists domains with expired validations and submits them for validation."""
 
 import json
+from collections.abc import Collection
 from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -74,8 +75,10 @@ def _expired_types(domain: dict) -> list[str]:
     return [t for t in ("ov", "ev") if dcv.get(f"{t}_status") == "expired"]
 
 
-def check_domains(base_url: str, api_key: str) -> tuple[int, list[dict], int]:
-    """List every domain page by page.
+def check_domains(
+    base_url: str, api_key: str, excluded: Collection[str] = ()
+) -> tuple[int, list[dict], int]:
+    """List every domain page by page, skipping names in excluded (lowercase).
 
     Returns (checked, expired domains in API order as {"id", "name", "types"}, last HTTP status).
     """
@@ -89,6 +92,10 @@ def check_domains(base_url: str, api_key: str) -> tuple[int, list[dict], int]:
             if not isinstance(domains, list) or not isinstance(total, int):
                 raise TypeError
             for domain in domains:
+                name = domain.get("name")
+                if isinstance(name, str) and name.lower() in excluded:
+                    continue
+                checked += 1
                 if types := _expired_types(domain):
                     name, domain_id = domain.get("name"), domain.get("id")
                     if not isinstance(name, str) or not isinstance(domain_id, int):
@@ -96,7 +103,6 @@ def check_domains(base_url: str, api_key: str) -> tuple[int, list[dict], int]:
                     expired.append({"id": domain_id, "name": name, "types": types})
         except (KeyError, TypeError, AttributeError):
             raise CheckError("CertCentral returned an unexpected response", status) from None
-        checked += len(domains)
         offset += len(domains)
         if not domains or offset >= total:
             return checked, expired, status

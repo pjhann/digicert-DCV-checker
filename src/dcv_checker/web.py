@@ -111,6 +111,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         zone = settings.get("time_zone")
         return zone if isinstance(zone, str) and zone in TIME_ZONES else "UTC"
 
+    def excluded_domains(settings: dict) -> list[str]:
+        names = settings.get("excluded_domains")
+        return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
     @app.template_filter("local_time")
     def local_time(value, zone: str) -> str:
         try:
@@ -239,9 +243,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             message = "API key is not set"
             write_log(**log, status=None, outcome="error", error=message)
             return message
+        # Pass exclusions only when some are saved, so a check without them calls as before.
+        excluded = (set(names),) if (names := excluded_domains(read_settings())) else ()
         try:
             checked, expired, status = certcentral.check_domains(
-                app.config["DIGICERT_API_URL"], key
+                app.config["DIGICERT_API_URL"], key, *excluded
             )
         except certcentral.CheckError as error:
             write_log(**log, status=error.status, outcome="error", error=str(error))
@@ -256,10 +262,12 @@ def create_app(test_config: dict | None = None) -> Flask:
             expired_domains=[domain["name"] for domain in expired],
         )
         if expired:
-            message = resubmit_and_recheck(key, message, expired)
+            message = resubmit_and_recheck(key, message, expired, excluded)
         return message
 
-    def resubmit_and_recheck(key: str, message: str, expired: list[dict]) -> str:
+    def resubmit_and_recheck(
+        key: str, message: str, expired: list[dict], excluded: tuple[set[str], ...]
+    ) -> str:
         url = app.config["DIGICERT_API_URL"]
         resubmitted = failed = 0
         for domain in expired:
@@ -278,7 +286,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 write_log(**log, status=status, outcome="ok")
         message += f", {resubmitted} resubmitted, {failed} failed to resubmit"
         try:
-            checked, still, status = certcentral.check_domains(url, key)
+            checked, still, status = certcentral.check_domains(url, key, *excluded)
         except certcentral.CheckError as error:
             write_log(
                 operation="list_domains", status=error.status, outcome="error", error=str(error)
@@ -313,6 +321,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             interval=check_interval_hours(settings),
             zones=TIME_ZONES,
             zone=time_zone(settings),
+            excluded=excluded_domains(settings),
             csrf_token=app.config["CSRF_TOKEN"],
             error=error,
         )
@@ -339,6 +348,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         new.pop("check_interval_days", None)
         if zone is not None:
             new["time_zone"] = zone
+        names = request.form.get("excluded_domains")
+        if names is not None:
+            lines = (line.strip().lower() for line in names.splitlines())
+            new["excluded_domains"] = list(dict.fromkeys(line for line in lines if line))
         if key := request.form.get("api_key", "").strip():
             new["api_key"] = key
         write_settings(new)

@@ -22,7 +22,7 @@
       </select>
       <p id="time_zone_note">Dashboard times are shown in this time zone.</p>
       <label for="excluded_domains">Excluded domains</label>
-      <textarea id="excluded_domains" name="excluded_domains" rows="5" wrap="off" spellcheck="false" autocapitalize="off" aria-describedby="excluded_domains_note">{{ excluded | join("\n") }}</textarea>
+      <textarea id="excluded_domains" name="excluded_domains" rows="5" cols="40" wrap="off" spellcheck="false" autocapitalize="off" aria-describedby="excluded_domains_note">{{ excluded | join("\n") }}</textarea>
       <p id="excluded_domains_note">Enter one domain per line. Excluded domains are not checked or resubmitted. Only exact names match; subdomains are not covered.</p>
       <button type="submit">Save</button>
     </form>

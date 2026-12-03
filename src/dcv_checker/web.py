@@ -18,6 +18,8 @@ from dcv_checker import certcentral
 RECENT_ENTRIES = 20
 DEFAULT_INTERVAL_HOURS = 48
 INTERVAL_ERROR = "Check interval must be a whole number of hours from 1 to 8760"
+DEFAULT_EXPIRATION_DAYS = 4
+EXPIRATION_DAYS_ERROR = "Expiration days must be a whole number from 1 to 15"
 TIME_ZONES = sorted(available_timezones())
 TIME_ZONE_ERROR = "Unknown time zone"
 MIN_PASSWORD_LENGTH = 12
@@ -115,6 +117,22 @@ def create_app(test_config: dict | None = None) -> Flask:
         names = settings.get("excluded_domains")
         return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
+    def expiration_days(settings: dict) -> int:
+        days = settings.get("expiration_days")
+        return days if type(days) is int and 1 <= days <= 15 else DEFAULT_EXPIRATION_DAYS
+
+    def found_fields(found: list[dict], days: int) -> dict:
+        """Log fields for the domains a check found, split into expired and expiring."""
+        expired = [domain["name"] for domain in found if domain["expired"]]
+        expiring = [domain["name"] for domain in found if not domain["expired"]]
+        return {
+            "expired": len(expired),
+            "expired_domains": expired,
+            "expiring": len(expiring),
+            "expiring_domains": expiring,
+            "expiration_days": days,
+        }
+
     @app.template_filter("local_time")
     def local_time(value, zone: str) -> str:
         try:
@@ -209,6 +227,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             api_url=app.config["DIGICERT_API_URL"],
             key_set=bool(api_key(settings)),
             zone=time_zone(settings),
+            expiration_days=expiration_days(settings),
             csrf_token=app.config["CSRF_TOKEN"],
             entries=entries,
             last_check=last_check(entries),
@@ -243,34 +262,33 @@ def create_app(test_config: dict | None = None) -> Flask:
             message = "API key is not set"
             write_log(**log, status=None, outcome="error", error=message)
             return message
+        settings = read_settings()
+        days = expiration_days(settings)
         # Pass exclusions only when some are saved, so a check without them calls as before.
-        excluded = (set(names),) if (names := excluded_domains(read_settings())) else ()
+        excluded = (set(names),) if (names := excluded_domains(settings)) else ()
         try:
-            checked, expired, status = certcentral.check_domains(
-                app.config["DIGICERT_API_URL"], key, *excluded
+            checked, found, status = certcentral.check_domains(
+                app.config["DIGICERT_API_URL"], key, days, *excluded
             )
         except certcentral.CheckError as error:
             write_log(**log, status=error.status, outcome="error", error=str(error))
             return str(error)
-        message = f"Checked {checked} domains, {len(expired)} expired"
-        write_log(
-            **log,
-            status=status,
-            outcome="ok",
-            checked=checked,
-            expired=len(expired),
-            expired_domains=[domain["name"] for domain in expired],
+        fields = found_fields(found, days)
+        message = (
+            f"Checked {checked} domains, {fields['expired']} expired, "
+            f"{fields['expiring']} expiring within {days} day{'s' if days != 1 else ''}"
         )
-        if expired:
-            message = resubmit_and_recheck(key, message, expired, excluded)
+        write_log(**log, status=status, outcome="ok", checked=checked, **fields)
+        if found:
+            message = resubmit_and_recheck(key, message, found, days, excluded)
         return message
 
     def resubmit_and_recheck(
-        key: str, message: str, expired: list[dict], excluded: tuple[set[str], ...]
+        key: str, message: str, found: list[dict], days: int, excluded: tuple[set[str], ...]
     ) -> str:
         url = app.config["DIGICERT_API_URL"]
         resubmitted = failed = 0
-        for domain in expired:
+        for domain in found:
             log = {
                 "operation": "submit_validation",
                 "domain": domain["name"],
@@ -286,23 +304,26 @@ def create_app(test_config: dict | None = None) -> Flask:
                 write_log(**log, status=status, outcome="ok")
         message += f", {resubmitted} resubmitted, {failed} failed to resubmit"
         try:
-            checked, still, status = certcentral.check_domains(url, key, *excluded)
+            checked, still, status = certcentral.check_domains(url, key, days, *excluded)
         except certcentral.CheckError as error:
             write_log(
                 operation="list_domains", status=error.status, outcome="error", error=str(error)
             )
             return f"{message}; recheck failed: {error}"
+        fields = found_fields(still, days)
         write_log(
             operation="list_domains",
             status=status,
             outcome="ok",
             checked=checked,
-            expired=len(still),
-            expired_domains=[domain["name"] for domain in still],
+            **fields,
             resubmitted=resubmitted,
             resubmit_failed=failed,
         )
-        return f"{message}, {len(still)} still expired"
+        return (
+            f"{message}, {fields['expired']} still expired, "
+            f"{fields['expiring']} still expiring within {days} day{'s' if days != 1 else ''}"
+        )
 
     def check_interval_hours(settings: dict) -> int:
         """The saved interval in hours; settings saved before hours were in days."""
@@ -322,6 +343,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             zones=TIME_ZONES,
             zone=time_zone(settings),
             excluded=excluded_domains(settings),
+            expiration_days=expiration_days(settings),
             csrf_token=app.config["CSRF_TOKEN"],
             error=error,
         )
@@ -344,6 +366,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         zone = request.form.get("time_zone")
         if zone is not None and zone not in TIME_ZONES:
             return render_settings(current, TIME_ZONE_ERROR, 400)
+        days = request.form.get("expiration_days")
+        if days is not None:
+            try:
+                days = int(days)
+            except ValueError:
+                return render_settings(current, EXPIRATION_DAYS_ERROR, 400)
+            if not 1 <= days <= 15:
+                return render_settings(current, EXPIRATION_DAYS_ERROR, 400)
         new = {**current, "check_interval_hours": interval}
         new.pop("check_interval_days", None)
         if zone is not None:
@@ -352,6 +382,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         if names is not None:
             lines = (line.strip().lower() for line in names.splitlines())
             new["excluded_domains"] = list(dict.fromkeys(line for line in lines if line))
+        if days is not None:
+            new["expiration_days"] = days
         if key := request.form.get("api_key", "").strip():
             new["api_key"] = key
         write_settings(new)

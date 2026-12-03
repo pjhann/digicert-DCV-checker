@@ -4,11 +4,13 @@ A small Python (3.12+) web app that runs in a Docker container. Requirements:
 
 - Check domain validation through DigiCert's CertCentral API on a configurable
   interval in hours (default 48 hours).
-- Resubmit expired domains using the persistent DCV method.
+- Resubmit domains that are expired or expire within the Expiration days
+  setting (default 4) using the persistent DCV method.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint
 names and fields there; don't guess them. The check page (which resubmits
-expired domains with persistent DCV), API log, settings page and scheduled
+domains that are expired or expire within the Expiration days setting, default
+4, with persistent DCV), API log, settings page and scheduled
 check exist. The scheduler stays idle until Start now is pressed, and Stop
 turns it off again; that state is kept in memory only. The schedule lives in
 the app process, so the Dockerfile keeps gunicorn at one worker
@@ -21,8 +23,8 @@ the app process, so the Dockerfile keeps gunicorn at one worker
   client that lists domains and submits validation in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
-  `logs/api.log`). Settings (saved API key, check interval, time zone, excluded
-  domains) are stored
+  `logs/api.log`). Settings (saved API key, check interval, expiration days,
+  time zone, excluded domains) are stored
   as JSON in `DCV_SETTINGS_FILE` (default `data/settings.json`). Dashboard
   times are shown in that time zone; the log stays in UTC. The single user's
   password hash is in `DCV_AUTH_FILE` (default `data/auth.json`).

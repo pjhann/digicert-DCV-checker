@@ -14,6 +14,9 @@
       <label for="check_interval_hours">Check interval (hours)</label>
       <input type="number" id="check_interval_hours" name="check_interval_hours" min="1" max="8760" required value="{{ interval }}" aria-describedby="interval_note">
       <p id="interval_note">The app checks when Start now is pressed and then every {{ interval }} hour{{ "s" if interval != 1 }}.</p>
+      <label for="expiration_days">Expiration days</label>
+      <input type="number" id="expiration_days" name="expiration_days" min="1" max="15" required value="{{ expiration_days }}" aria-describedby="expiration_days_note">
+      <p id="expiration_days_note">Validations that are expired or expire within this many days are resubmitted with persistent DCV.</p>
       <label for="time_zone">Time zone</label>
       <select id="time_zone" name="time_zone" aria-describedby="time_zone_note">
         {% for name in zones %}

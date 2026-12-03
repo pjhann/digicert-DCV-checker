@@ -1,7 +1,8 @@
-"""CertCentral client: lists domains with expired validations and submits them for validation."""
+"""CertCentral client: lists domains with expired or expiring validations and submits them for validation."""
 
 import json
 from collections.abc import Collection
+from datetime import UTC, datetime, timedelta
 from http.client import HTTPException, InvalidURL
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -51,7 +52,12 @@ def _send(url: str, api_key: str, read, body: dict | None = None):
 
 def _get_page(base_url: str, api_key: str, offset: int) -> tuple[dict, int]:
     query = urlencode(
-        {"filters[include_validation_reuse_status]": "true", "limit": PAGE_LIMIT, "offset": offset}
+        {
+            "filters[include_validation_reuse_status]": "true",
+            "include_dcv_expiration_time": "true",
+            "limit": PAGE_LIMIT,
+            "offset": offset,
+        }
     )
     return _send(f"{base_url.rstrip('/')}/domain?{query}", api_key, json.load)
 
@@ -66,24 +72,41 @@ def submit_validation(base_url: str, api_key: str, domain_id: int, types: list[s
     return status
 
 
-def _expired_types(domain: dict) -> list[str]:
+def _expires_by(value, limit: datetime) -> bool:
+    if value is None or value == "":
+        return False  # no date, for example no EV validation: only the status counts
+    if not isinstance(value, str):
+        raise TypeError
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment <= limit
+
+
+def _qualifying_types(domain: dict, limit: datetime) -> tuple[list[str], bool]:
+    """Return (OV/EV types that are expired or expire by limit, whether any status is expired)."""
     # List domains: https://dev.digicert.com/en/certcentral-apis/services-api/domains/list-domains.html
-    # dcv_expiration.ov_status / ev_status is "expired" when that validation has expired.
+    # dcv_expiration.ov_status / ev_status is "expired" when that validation has expired;
+    # dcv_expiration.ov / ev is its expiration time in UTC with include_dcv_expiration_time=true.
     dcv = domain.get("dcv_expiration") or {}
     if not isinstance(dcv, dict):
         raise TypeError
-    return [t for t in ("ov", "ev") if dcv.get(f"{t}_status") == "expired"]
+    expired = {t for t in ("ov", "ev") if dcv.get(f"{t}_status") == "expired"}
+    due = {t for t in ("ov", "ev") if _expires_by(dcv.get(t), limit)}
+    return [t for t in ("ov", "ev") if t in expired | due], bool(expired)
 
 
 def check_domains(
-    base_url: str, api_key: str, excluded: Collection[str] = ()
+    base_url: str, api_key: str, expiration_days: int, excluded: Collection[str] = ()
 ) -> tuple[int, list[dict], int]:
     """List every domain page by page, skipping names in excluded (lowercase).
 
-    Returns (checked, expired domains in API order as {"id", "name", "types"}, last HTTP status).
+    Returns (checked, domains that are expired or expire within expiration_days, in API order
+    as {"id", "name", "types", "expired"}, last HTTP status).
     """
+    limit = datetime.now(UTC) + timedelta(days=expiration_days)
     checked = offset = 0
-    expired = []
+    found = []
     while True:
         data, status = _get_page(base_url, api_key, offset)
         try:
@@ -96,13 +119,16 @@ def check_domains(
                 if isinstance(name, str) and name.lower() in excluded:
                     continue
                 checked += 1
-                if types := _expired_types(domain):
+                types, expired = _qualifying_types(domain, limit)
+                if types:
                     name, domain_id = domain.get("name"), domain.get("id")
                     if not isinstance(name, str) or not isinstance(domain_id, int):
                         raise TypeError
-                    expired.append({"id": domain_id, "name": name, "types": types})
-        except (KeyError, TypeError, AttributeError):
+                    found.append(
+                        {"id": domain_id, "name": name, "types": types, "expired": expired}
+                    )
+        except (KeyError, TypeError, AttributeError, ValueError):
             raise CheckError("CertCentral returned an unexpected response", status) from None
         offset += len(domains)
         if not domains or offset >= total:
-            return checked, expired, status
+            return checked, found, status

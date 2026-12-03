@@ -1,17 +1,18 @@
 # DigiCert DCV checker
 
 A small Python web app that runs in Docker. Every check interval (default 48 hours) it checks domain
-validation through DigiCert's CertCentral API and resubmits expired domains
-with the persistent DCV method.
+validation through DigiCert's CertCentral API and resubmits domains that are
+expired or expire within a set number of days with the persistent DCV method.
 
 **Status:** every page except `/health` needs a login (see below). The
 dashboard at `/` runs a domain validation check on demand ("Start now"),
-resubmits expired domains with the persistent DCV method (`persistent-txt`),
-rechecks, lists the domains still expired and shows recent API calls from the
-log (`logs/api.log`). The Settings page at `/settings` saves the API key, a
-check interval in hours, the time zone for dashboard times (default UTC) and
-excluded domains (one exact name per line, ignoring case) that checks skip and
-never resubmit. Pressing
+resubmits domains that are expired or expire within the Expiration days
+setting with the persistent DCV method (`persistent-txt`), rechecks, lists the
+domains still expired or expiring and shows recent API calls from the log
+(`logs/api.log`). The Settings page at `/settings` saves the API key, a check
+interval in hours, the expiration days (default 4), the time zone for dashboard
+times (default UTC) and excluded domains (one exact name per line, ignoring
+case) that checks skip and never resubmit. Pressing
 Start now also starts automatic checks every check interval (default 48 hours) until Stop is pressed; the dashboard shows them as
 Running or Stopped. After a restart they stay off until Start now is pressed
 again.

@@ -539,9 +539,11 @@ def test_settings_page_defaults(log_file):
     html = response.get_data(as_text=True)
     assert response.status_code == 200
     assert '<input type="password" id="api_key" name="api_key" value=""' in html
-    assert 'type="number" id="check_interval_days" name="check_interval_days"' in html
-    assert 'value="2"' in html
-    assert "The app checks when Start now is pressed and then every 2 days." in html
+    assert "Check interval (hours)" in html
+    assert 'type="number" id="check_interval_hours" name="check_interval_hours"' in html
+    assert 'min="1" max="8760"' in html
+    assert 'value="48"' in html
+    assert "The app checks when Start now is pressed and then every 48 hours." in html
     assert "API key: not set" in html
     assert 'type="hidden" name="csrf_token"' in html
     assert '<a href="/settings" aria-current="page">Settings</a>' in html
@@ -551,20 +553,23 @@ def test_settings_page_defaults(log_file):
 def test_settings_save_stores_key_without_showing_it(log_file, settings_file):
     app, client = make_client(log_file, key=None)
 
-    response = post_settings(app, client, api_key=" abc123 ", check_interval_days="7")
+    response = post_settings(app, client, api_key=" abc123 ", check_interval_hours="7")
 
     assert response.status_code == 303
     assert response.headers["Location"] == "/settings"
     assert "abc123" not in response.get_data(as_text=True)
-    assert json.loads(settings_file.read_text()) == {"api_key": "abc123", "check_interval_days": 7}
+    assert json.loads(settings_file.read_text()) == {"api_key": "abc123", "check_interval_hours": 7}
     html = client.get("/settings").get_data(as_text=True)
     assert "Settings saved" in html
     assert "API key: set" in html
     assert 'value="7"' in html
-    assert "every 7 days." in html
+    assert "every 7 hours." in html
     assert "abc123" not in html
-    post_settings(app, client, check_interval_days="1")
-    assert "every 1 day." in client.get("/settings").get_data(as_text=True)
+    post_settings(app, client, check_interval_hours="1")
+    assert json.loads(settings_file.read_text())["check_interval_hours"] == 1
+    assert "every 1 hour." in client.get("/settings").get_data(as_text=True)
+    post_settings(app, client, check_interval_hours="12")
+    assert "every 12 hours." in client.get("/settings").get_data(as_text=True)
     html = client.get("/").get_data(as_text=True)
     assert "API key: set" in html
     assert "abc123" not in html
@@ -573,26 +578,26 @@ def test_settings_save_stores_key_without_showing_it(log_file, settings_file):
 
 def test_settings_blank_key_keeps_saved_key(log_file, settings_file):
     app, client = make_client(log_file)
-    post_settings(app, client, api_key="abc123", check_interval_days="7")
+    post_settings(app, client, api_key="abc123", check_interval_hours="7")
 
-    assert post_settings(app, client, api_key="  ", check_interval_days="3").status_code == 303
+    assert post_settings(app, client, api_key="  ", check_interval_hours="3").status_code == 303
 
-    assert json.loads(settings_file.read_text()) == {"api_key": "abc123", "check_interval_days": 3}
+    assert json.loads(settings_file.read_text()) == {"api_key": "abc123", "check_interval_hours": 3}
 
 
 @pytest.mark.parametrize("saved", [False, True])
-@pytest.mark.parametrize("interval", ["0", "366", "abc", ""])
+@pytest.mark.parametrize("interval", ["0", "8761", "abc", ""])
 def test_settings_rejects_bad_interval(log_file, settings_file, interval, saved):
     app, client = make_client(log_file)
     if saved:
-        post_settings(app, client, api_key="abc123", check_interval_days="7")
+        post_settings(app, client, api_key="abc123", check_interval_hours="7")
     before = settings_file.read_text() if saved else None
 
-    response = post_settings(app, client, api_key="new-key-value", check_interval_days=interval)
+    response = post_settings(app, client, api_key="new-key-value", check_interval_hours=interval)
 
     html = response.get_data(as_text=True)
     assert response.status_code == 400
-    assert "Check interval must be a whole number from 1 to 365" in html
+    assert "Check interval must be a whole number of hours from 1 to 8760" in html
     assert "new-key-value" not in html
     assert "abc123" not in html
     if saved:
@@ -605,7 +610,7 @@ def test_settings_rejects_bad_interval(log_file, settings_file, interval, saved)
 def test_settings_rejects_bad_csrf_token(log_file, settings_file, data):
     _, client = make_client(log_file)
 
-    response = client.post("/settings", data={**data, "api_key": "k", "check_interval_days": "5"})
+    response = client.post("/settings", data={**data, "api_key": "k", "check_interval_hours": "5"})
 
     assert response.status_code == 403
     assert not settings_file.exists()
@@ -620,7 +625,7 @@ def test_saved_key_overrides_env_key(log_file, calls):
 
     calls.handler = handler
     app, client = make_client(log_file, key="env-key")
-    post_settings(app, client, api_key="other-key", check_interval_days="2")
+    post_settings(app, client, api_key="other-key", check_interval_hours="2")
 
     post_check(app, client)
 
@@ -637,7 +642,37 @@ def test_corrupt_settings_file_uses_defaults(log_file, settings_file):
     html = client.get("/settings").get_data(as_text=True)
 
     assert "API key: not set" in html
-    assert 'value="2"' in html
+    assert 'value="48"' in html
+
+
+def test_legacy_days_setting_shows_hours_and_is_replaced_on_save(log_file, settings_file):
+    settings_file.parent.mkdir(parents=True)
+    legacy = {"api_key": "k", "check_interval_days": 3, "time_zone": "Europe/Helsinki"}
+    settings_file.write_text(json.dumps(legacy))
+    app, client = make_client(log_file)
+
+    html = client.get("/settings").get_data(as_text=True)
+    assert 'value="72"' in html
+    assert "every 72 hours." in html
+
+    assert post_settings(app, client, check_interval_hours="72").status_code == 303
+    assert json.loads(settings_file.read_text()) == {
+        "api_key": "k",
+        "check_interval_hours": 72,
+        "time_zone": "Europe/Helsinki",
+    }
+
+
+@pytest.mark.parametrize("hours", [0, "5", 9000])
+def test_invalid_saved_hours_use_default(log_file, settings_file, hours):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text(json.dumps({"check_interval_hours": hours}))
+    _, client = make_client(log_file)
+
+    html = client.get("/settings").get_data(as_text=True)
+
+    assert 'value="48"' in html
+    assert "every 48 hours." in html
 
 
 def write_log_entries(log_file, *entries):
@@ -676,14 +711,14 @@ def test_time_zone_defaults_to_utc(log_file):
 def test_settings_saves_time_zone(log_file, settings_file):
     app, client = make_client(log_file)
 
-    response = post_settings(app, client, check_interval_days="2", time_zone="Europe/Helsinki")
+    response = post_settings(app, client, check_interval_hours="2", time_zone="Europe/Helsinki")
 
     assert response.status_code == 303
     assert json.loads(settings_file.read_text())["time_zone"] == "Europe/Helsinki"
     html = client.get("/settings").get_data(as_text=True)
     assert "<option selected>Europe/Helsinki</option>" in html
     assert "<option selected>UTC</option>" not in html
-    post_settings(app, client, check_interval_days="3")
+    post_settings(app, client, check_interval_hours="3")
     assert json.loads(settings_file.read_text())["time_zone"] == "Europe/Helsinki"
 
 
@@ -692,10 +727,10 @@ def test_settings_saves_time_zone(log_file, settings_file):
 def test_settings_rejects_unknown_time_zone(log_file, settings_file, zone, saved):
     app, client = make_client(log_file)
     if saved:
-        post_settings(app, client, check_interval_days="7", time_zone="Europe/Helsinki")
+        post_settings(app, client, check_interval_hours="7", time_zone="Europe/Helsinki")
     before = settings_file.read_text() if saved else None
 
-    response = post_settings(app, client, check_interval_days="2", time_zone=zone)
+    response = post_settings(app, client, check_interval_hours="2", time_zone=zone)
 
     assert response.status_code == 400
     assert "Unknown time zone" in response.get_data(as_text=True)
@@ -770,7 +805,7 @@ def test_logged_out_redirects_to_login(log_file, settings_file, calls):
         client.post("/check", data=csrf(app)),
         client.post("/stop", data=csrf(app)),
         client.get("/settings"),
-        client.post("/settings", data={**csrf(app), "api_key": "k", "check_interval_days": "5"}),
+        client.post("/settings", data={**csrf(app), "api_key": "k", "check_interval_hours": "5"}),
     ):
         assert response.status_code in (302, 303)
         assert response.location == "/login"
@@ -922,7 +957,7 @@ def test_logout_ends_session(log_file):
 
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
-DUE = START + timedelta(days=2)
+DUE = START + timedelta(hours=48)
 
 
 def scheduler(log_file, key=KEY):
@@ -967,9 +1002,9 @@ def test_scheduler_waits_for_interval(log_file, calls):
     assert calls == []
     step(DUE)
     assert len(calls) == 1
-    step(DUE + timedelta(days=2) - timedelta(seconds=1))
+    step(DUE + timedelta(hours=48) - timedelta(seconds=1))
     assert len(calls) == 1
-    step(DUE + timedelta(days=2))
+    step(DUE + timedelta(hours=48))
     assert len(calls) == 2
 
 
@@ -977,14 +1012,50 @@ def test_scheduler_reads_changed_interval(log_file, settings_file, calls):
     calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
     _, step = scheduler(log_file)
 
-    settings_file.write_text(json.dumps({"check_interval_days": 1}))
-    step(START + timedelta(days=1))
+    settings_file.write_text(json.dumps({"check_interval_hours": 24}))
+    step(START + timedelta(hours=24))
     assert len(calls) == 1
-    settings_file.write_text(json.dumps({"check_interval_days": 5}))
-    step(START + timedelta(days=5))
+    settings_file.write_text(json.dumps({"check_interval_hours": 120}))
+    step(START + timedelta(hours=120))
     assert len(calls) == 1
-    step(START + timedelta(days=6))
+    step(START + timedelta(hours=144))
     assert len(calls) == 2
+
+
+def test_scheduler_one_hour_interval(log_file, settings_file, calls):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    _, step = scheduler(log_file)
+    settings_file.write_text(json.dumps({"check_interval_hours": 1}))
+
+    step(START + timedelta(hours=1))
+    assert len(calls) == 1
+    step(START + timedelta(hours=2) - timedelta(seconds=1))
+    assert len(calls) == 1
+    step(START + timedelta(hours=2))
+    assert len(calls) == 2
+
+
+def test_scheduler_reads_legacy_days_as_hours(log_file, settings_file, calls):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    _, step = scheduler(log_file)
+    settings_file.write_text(json.dumps({"check_interval_days": 1}))
+
+    step(START + timedelta(hours=24) - timedelta(seconds=1))
+    assert calls == []
+    step(START + timedelta(hours=24))
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("hours", [0, "5", 9000])
+def test_scheduler_invalid_saved_hours_use_default(log_file, settings_file, calls, hours):
+    calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
+    _, step = scheduler(log_file)
+    settings_file.write_text(json.dumps({"check_interval_hours": hours}))
+
+    step(DUE - timedelta(seconds=1))
+    assert calls == []
+    step(DUE)
+    assert len(calls) == 1
 
 
 def test_scheduler_without_key_logs_once_then_runs_after_key_saved(log_file, settings_file, calls):

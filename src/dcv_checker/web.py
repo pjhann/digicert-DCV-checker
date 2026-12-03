@@ -19,7 +19,7 @@ RECENT_ENTRIES = 20
 DEFAULT_INTERVAL_HOURS = 48
 INTERVAL_ERROR = "Check interval must be a whole number of hours from 1 to 8760"
 DEFAULT_EXPIRATION_DAYS = 4
-EXPIRATION_DAYS_ERROR = "Expiration days must be a whole number from 1 to 365"
+EXPIRATION_DAYS_ERROR = "Expiration days must be a whole number from 1 to 15"
 TIME_ZONES = sorted(available_timezones())
 TIME_ZONE_ERROR = "Unknown time zone"
 MIN_PASSWORD_LENGTH = 12
@@ -119,7 +119,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     def expiration_days(settings: dict) -> int:
         days = settings.get("expiration_days")
-        return days if type(days) is int and 1 <= days <= 365 else DEFAULT_EXPIRATION_DAYS
+        return days if type(days) is int and 1 <= days <= 15 else DEFAULT_EXPIRATION_DAYS
 
     def found_fields(found: list[dict], days: int) -> dict:
         """Log fields for the domains a check found, split into expired and expiring."""
@@ -372,7 +372,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 days = int(days)
             except ValueError:
                 return render_settings(current, EXPIRATION_DAYS_ERROR, 400)
-            if not 1 <= days <= 365:
+            if not 1 <= days <= 15:
                 return render_settings(current, EXPIRATION_DAYS_ERROR, 400)
         new = {**current, "check_interval_hours": interval}
         new.pop("check_interval_days", None)

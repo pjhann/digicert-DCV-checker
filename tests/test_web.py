@@ -596,15 +596,15 @@ def test_check_ignores_date_outside_threshold(log_file, calls):
 
 
 def test_saved_expiration_days_widens_threshold(log_file, calls):
-    calls.handler = api([listing(expiring(30)), listing(domain())])
+    calls.handler = api([listing(expiring(10)), listing(domain())])
     app, client = make_client(log_file)
-    post_settings(app, client, check_interval_hours="48", expiration_days="60")
+    post_settings(app, client, check_interval_hours="48", expiration_days="15")
 
     post_check(app, client)
 
     assert [c.get_method() for c in calls] == ["GET", "POST", "GET"]
-    assert log_entries(log_file)[0]["expiration_days"] == 60
-    assert "1 expiring within 60 days" in client.get("/").get_data(as_text=True)
+    assert log_entries(log_file)[0]["expiration_days"] == 15
+    assert "1 expiring within 15 days" in client.get("/").get_data(as_text=True)
 
 
 def test_missing_date_does_not_qualify(log_file, calls):
@@ -666,7 +666,7 @@ def test_settings_page_defaults(log_file):
     assert '<a href="/settings" aria-current="page">Settings</a>' in html
     assert '<a href="/">Dashboard</a>' in html
     assert (
-        '<input type="number" id="expiration_days" name="expiration_days" min="1" max="365" '
+        '<input type="number" id="expiration_days" name="expiration_days" min="1" max="15" '
         'required value="4" aria-describedby="expiration_days_note">'
     ) in html
     assert '<label for="expiration_days">Expiration days</label>' in html
@@ -893,7 +893,7 @@ def test_settings_saves_expiration_days(log_file, settings_file):
 
 
 @pytest.mark.parametrize("saved", [False, True])
-@pytest.mark.parametrize("days", ["0", "366", "abc", "1.5"])
+@pytest.mark.parametrize("days", ["0", "16", "abc", "1.5"])
 def test_settings_rejects_bad_expiration_days(log_file, settings_file, days, saved):
     app, client = make_client(log_file)
     if saved:
@@ -903,14 +903,14 @@ def test_settings_rejects_bad_expiration_days(log_file, settings_file, days, sav
     response = post_settings(app, client, check_interval_hours="48", expiration_days=days)
 
     assert response.status_code == 400
-    assert "Expiration days must be a whole number from 1 to 365" in response.get_data(as_text=True)
+    assert "Expiration days must be a whole number from 1 to 15" in response.get_data(as_text=True)
     if saved:
         assert settings_file.read_text() == before
     else:
         assert not settings_file.exists()
 
 
-@pytest.mark.parametrize("days", [0, 366, "10", 2.5, True])
+@pytest.mark.parametrize("days", [0, 16, "10", 2.5, True])
 def test_invalid_stored_expiration_days_falls_back_to_4(log_file, settings_file, days):
     settings_file.parent.mkdir(parents=True)
     settings_file.write_text(json.dumps({"expiration_days": days}))
@@ -1158,14 +1158,14 @@ def test_scheduler_first_step_runs_same_check_as_check_now(log_file, calls):
 
 
 def test_scheduler_uses_saved_expiration_days(log_file, settings_file, calls):
-    calls.handler = api([listing(expiring(30)), listing(domain())])
+    calls.handler = api([listing(expiring(10)), listing(domain())])
     _, step = scheduler(log_file)
-    settings_file.write_text(json.dumps({"expiration_days": 60}))
+    settings_file.write_text(json.dumps({"expiration_days": 15}))
 
     step(DUE)
 
     assert [c.get_method() for c in calls] == ["GET", "POST", "GET"]
-    assert log_entries(log_file)[0]["expiration_days"] == 60
+    assert log_entries(log_file)[0]["expiration_days"] == 15
 
 
 def test_scheduler_waits_for_interval(log_file, calls):

@@ -2,7 +2,8 @@
 
 A small Python (3.12+) web app that runs in a Docker container. Requirements:
 
-- Check domain validation through DigiCert's CertCentral API every two days.
+- Check domain validation through DigiCert's CertCentral API on a configurable
+  interval in hours (default 48 hours).
 - Resubmit expired domains using the persistent DCV method.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint

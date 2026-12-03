@@ -16,8 +16,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from dcv_checker import certcentral
 
 RECENT_ENTRIES = 20
-DEFAULT_INTERVAL_DAYS = 2
-INTERVAL_ERROR = "Check interval must be a whole number from 1 to 365"
+DEFAULT_INTERVAL_HOURS = 48
+INTERVAL_ERROR = "Check interval must be a whole number of hours from 1 to 8760"
 TIME_ZONES = sorted(available_timezones())
 TIME_ZONE_ERROR = "Unknown time zone"
 MIN_PASSWORD_LENGTH = 12
@@ -296,11 +296,21 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
         return f"{message}, {len(still)} still expired"
 
+    def check_interval_hours(settings: dict) -> int:
+        """The saved interval in hours; settings saved before hours were in days."""
+        hours = settings.get("check_interval_hours")
+        if type(hours) is int and 1 <= hours <= 8760:
+            return hours
+        days = settings.get("check_interval_days")
+        if type(days) is int and 1 <= days <= 365:
+            return days * 24
+        return DEFAULT_INTERVAL_HOURS
+
     def render_settings(settings: dict, error: str | None = None, status: int = 200):
         page = render_template(
             "settings.html",
             key_set=bool(api_key(settings)),
-            interval=settings.get("check_interval_days", DEFAULT_INTERVAL_DAYS),
+            interval=check_interval_hours(settings),
             zones=TIME_ZONES,
             zone=time_zone(settings),
             csrf_token=app.config["CSRF_TOKEN"],
@@ -317,15 +327,16 @@ def create_app(test_config: dict | None = None) -> Flask:
         check_csrf()
         current = read_settings()
         try:
-            interval = int(request.form.get("check_interval_days", ""))
+            interval = int(request.form.get("check_interval_hours", ""))
         except ValueError:
             interval = None
-        if interval is None or not 1 <= interval <= 365:
+        if interval is None or not 1 <= interval <= 8760:
             return render_settings(current, INTERVAL_ERROR, 400)
         zone = request.form.get("time_zone")
         if zone is not None and zone not in TIME_ZONES:
             return render_settings(current, TIME_ZONE_ERROR, 400)
-        new = {**current, "check_interval_days": interval}
+        new = {**current, "check_interval_hours": interval}
+        new.pop("check_interval_days", None)
         if zone is not None:
             new["time_zone"] = zone
         if key := request.form.get("api_key", "").strip():
@@ -352,11 +363,6 @@ def create_app(test_config: dict | None = None) -> Flask:
         nonlocal started
         started = False
 
-    def check_interval(settings: dict) -> int:
-        interval = settings.get("check_interval_days")
-        valid = type(interval) is int and 1 <= interval <= 365
-        return interval if valid else DEFAULT_INTERVAL_DAYS
-
     def scheduler_step(now: datetime) -> None:
         """One wake-up of the scheduler: run an automatic check when it is due."""
         nonlocal last_auto, key_missing_logged
@@ -364,7 +370,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             if not started:
                 return
             settings = read_settings()
-            if last_auto and now - last_auto < timedelta(days=check_interval(settings)):
+            if last_auto and now - last_auto < timedelta(hours=check_interval_hours(settings)):
                 return
             key = api_key(settings)
             if not key:

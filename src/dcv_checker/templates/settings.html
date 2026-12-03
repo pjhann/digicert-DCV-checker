@@ -11,9 +11,9 @@
       <label for="api_key">API key</label>
       <input type="password" id="api_key" name="api_key" value="" autocomplete="off" aria-describedby="api_key_note">
       <p id="api_key_note">API key: {{ "set" if key_set else "not set" }}. Leave blank to keep the current key.</p>
-      <label for="check_interval_days">Check interval (days)</label>
-      <input type="number" id="check_interval_days" name="check_interval_days" min="1" max="365" required value="{{ interval }}" aria-describedby="interval_note">
-      <p id="interval_note">The app checks when Start now is pressed and then every {{ interval }} day{{ "s" if interval != 1 }}.</p>
+      <label for="check_interval_hours">Check interval (hours)</label>
+      <input type="number" id="check_interval_hours" name="check_interval_hours" min="1" max="8760" required value="{{ interval }}" aria-describedby="interval_note">
+      <p id="interval_note">The app checks when Start now is pressed and then every {{ interval }} hour{{ "s" if interval != 1 }}.</p>
       <label for="time_zone">Time zone</label>
       <select id="time_zone" name="time_zone" aria-describedby="time_zone_note">
         {% for name in zones %}

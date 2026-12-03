@@ -322,7 +322,7 @@ def test_check_without_expired_shows_none(log_file, calls):
     post_check(app, client)
 
     assert log_entries(log_file)[0]["expired_domains"] == []
-    assert "No expired domains" in client.get("/").get_data(as_text=True)
+    assert "No expired or expiring domains" in client.get("/").get_data(as_text=True)
 
 
 def test_last_check_renders_old_entry_without_names(log_file):
@@ -413,12 +413,16 @@ def test_check_resubmits_expired_and_rechecks(log_file, calls):
     assert (last["resubmitted"], last["resubmit_failed"]) == (2, 0)
     html = client.get("/").get_data(as_text=True)
     assert (
-        "Checked 3 domains, 2 expired, 2 resubmitted, 0 failed to resubmit, 1 still expired" in html
-    )
+        "Checked 3 domains, 2 expired, 0 expiring within 4 days, 2 resubmitted, "
+        "0 failed to resubmit, 1 still expired, 0 still expiring within 4 days"
+    ) in html
     assert "ok: resubmitted a.example" in html
-    assert "ok: 2 checked, 1 expired, 2 resubmitted, 0 failed" in html
-    assert ": 2 checked, 1 expired</p>" in html  # Last check card shows the recheck
-    assert "Expired domains are resubmitted with persistent DCV." in html
+    assert "ok: 2 checked, 1 expired, 0 expiring, 2 resubmitted, 0 failed" in html
+    # Last check card shows the recheck
+    assert ": 2 checked, 1 expired, 0 expiring within 4 days</p>" in html
+    assert (
+        "Expired domains and domains expiring within 4 days are resubmitted with persistent DCV."
+    ) in html
     assert KEY not in html
     assert KEY not in log_file.read_text()
 
@@ -450,7 +454,7 @@ def test_check_resubmit_failure_does_not_stop_others(log_file, calls):
     assert (entries[2]["domain"], entries[2]["outcome"]) == ("b.example", "ok")
     assert (entries[3]["resubmitted"], entries[3]["resubmit_failed"]) == (1, 1)
     html = client.get("/").get_data(as_text=True)
-    assert "2 expired, 1 resubmitted, 1 failed to resubmit, 2 still expired" in html
+    assert "1 resubmitted, 1 failed to resubmit, 2 still expired, 0 still expiring" in html
     assert "error: CertCentral returned an HTTP error (a.example)" in html
     assert KEY not in html
     assert KEY not in log_file.read_text()
@@ -465,7 +469,7 @@ def test_check_without_expired_does_not_resubmit(log_file, calls):
     assert [c.get_method() for c in calls] == ["GET"]
     assert len(log_entries(log_file)) == 1
     html = client.get("/").get_data(as_text=True)
-    assert "Checked 1 domains, 0 expired" in html
+    assert "Checked 1 domains, 0 expired, 0 expiring within 4 days" in html
     assert "failed to resubmit" not in html
     assert KEY not in log_file.read_text()
 
@@ -492,7 +496,8 @@ def test_check_recheck_failure_is_logged(log_file, calls):
     }
     html = client.get("/").get_data(as_text=True)
     assert (
-        "Checked 1 domains, 1 expired, 1 resubmitted, 0 failed to resubmit; "
+        "Checked 1 domains, 1 expired, 0 expiring within 4 days, 1 resubmitted, "
+        "0 failed to resubmit; "
         "recheck failed: CertCentral rejected the API key"
     ) in html
     assert KEY not in html
@@ -531,6 +536,118 @@ def post_settings(app, client, **data):
     return client.post("/settings", data={"csrf_token": app.config["CSRF_TOKEN"], **data})
 
 
+def expiring(days, name="soon.example"):
+    """Valid domain whose OV validation expires in days, with no EV date."""
+    ov = (datetime.now(UTC) + timedelta(days=days)).isoformat(timespec="seconds")
+    found = {**domain(name=name), "id": 33}
+    found["dcv_expiration"]["ov"] = ov
+    return found
+
+
+def test_check_resubmits_expiring_domain(log_file, calls):
+    calls.handler = api([listing(expiring(2), domain()), listing(domain())])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    query = parse_qs(urlparse(calls[0].full_url).query)
+    assert query["include_dcv_expiration_time"] == ["true"]
+    assert query["filters[include_validation_reuse_status]"] == ["true"]
+    assert [c.get_method() for c in calls] == ["GET", "POST", "GET"]
+    assert calls[1].full_url == f"{certcentral.DEFAULT_API_URL}/domain/33/validation"
+    assert json.loads(calls[1].data) == {
+        "validations": [{"type": "ov"}],
+        "dcv_method": "persistent-txt",
+    }
+    first = log_entries(log_file)[0]
+    assert (first["expired"], first["expired_domains"]) == (0, [])
+    assert (first["expiring"], first["expiring_domains"]) == (1, ["soon.example"])
+    assert first["expiration_days"] == 4
+    html = client.get("/").get_data(as_text=True)
+    assert "Checked 2 domains, 0 expired, 1 expiring within 4 days" in html
+
+
+def test_check_reports_still_expiring_after_recheck(log_file, calls):
+    calls.handler = api([listing(expiring(1)), listing(expiring(1))])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    last = log_entries(log_file)[-1]
+    assert (last["expiring"], last["expiring_domains"]) == (1, ["soon.example"])
+    html = client.get("/").get_data(as_text=True)
+    assert (
+        "1 resubmitted, 0 failed to resubmit, 0 still expired, 1 still expiring within 4 days"
+    ) in html
+    assert ": 1 checked, 0 expired, 1 expiring within 4 days</p>" in html
+    assert "<li>soon.example (expiring soon)</li>" in html
+    assert "ok: 1 checked, 0 expired, 1 expiring, 1 resubmitted, 0 failed" in html
+    assert "No expired or expiring domains" not in html
+
+
+def test_check_ignores_date_outside_threshold(log_file, calls):
+    calls.handler = api([listing(expiring(30))])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET"]
+    assert log_entries(log_file)[0]["expiring"] == 0
+
+
+def test_saved_expiration_days_widens_threshold(log_file, calls):
+    calls.handler = api([listing(expiring(30)), listing(domain())])
+    app, client = make_client(log_file)
+    post_settings(app, client, check_interval_hours="48", expiration_days="60")
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET", "POST", "GET"]
+    assert log_entries(log_file)[0]["expiration_days"] == 60
+    assert "1 expiring within 60 days" in client.get("/").get_data(as_text=True)
+
+
+def test_missing_date_does_not_qualify(log_file, calls):
+    no_date = domain()
+    no_date["dcv_expiration"].update(ov=None, ev="")
+    calls.handler = api([listing(no_date, domain())])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET"]
+    assert log_entries(log_file)[0]["outcome"] == "ok"
+
+
+@pytest.mark.parametrize("value", ["not-a-date", 20260101])
+def test_unparseable_date_is_unexpected(log_file, calls, value):
+    bad = domain()
+    bad["dcv_expiration"]["ov"] = value
+    calls.handler = api([listing(bad)])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert [c.get_method() for c in calls] == ["GET"]
+    [entry] = log_entries(log_file)
+    assert (entry["outcome"], entry["error"]) == (
+        "error",
+        "CertCentral returned an unexpected response",
+    )
+    assert "CertCentral returned an unexpected response" in client.get("/").get_data(as_text=True)
+
+
+def test_old_log_entry_without_expiring_renders(log_file):
+    write_log_entries(log_file, {**listed("2026-01-15T09:00:00+00:00"), "expired_domains": []})
+    _, client = make_client(log_file)
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert "2026-01-15 09:00:00 UTC: 5 checked, 0 expired</p>" in html
+    assert "ok: 5 checked, 0 expired</td>" in html
+    assert "No expired domains" in html
+
+
 def test_settings_page_defaults(log_file):
     _, client = make_client(log_file, key=None)
 
@@ -548,6 +665,12 @@ def test_settings_page_defaults(log_file):
     assert 'type="hidden" name="csrf_token"' in html
     assert '<a href="/settings" aria-current="page">Settings</a>' in html
     assert '<a href="/">Dashboard</a>' in html
+    assert (
+        '<input type="number" id="expiration_days" name="expiration_days" min="1" max="365" '
+        'required value="4" aria-describedby="expiration_days_note">'
+    ) in html
+    assert '<label for="expiration_days">Expiration days</label>' in html
+    assert "expire within this many days are resubmitted with persistent DCV" in html
 
 
 def test_settings_save_stores_key_without_showing_it(log_file, settings_file):
@@ -754,6 +877,47 @@ def test_invalid_stored_time_zone_falls_back_to_utc(log_file, settings_file, zon
     assert "<option selected>UTC</option>" in settings_page.get_data(as_text=True)
     assert dashboard.status_code == 200
     assert "Time (UTC)" in dashboard.get_data(as_text=True)
+
+
+def test_settings_saves_expiration_days(log_file, settings_file):
+    app, client = make_client(log_file)
+
+    response = post_settings(app, client, check_interval_hours="48", expiration_days="10")
+
+    assert response.status_code == 303
+    assert json.loads(settings_file.read_text())["expiration_days"] == 10
+    assert 'required value="10"' in client.get("/settings").get_data(as_text=True)
+    assert "expiring within 10 days are resubmitted" in client.get("/").get_data(as_text=True)
+    post_settings(app, client, check_interval_hours="72")
+    assert json.loads(settings_file.read_text())["expiration_days"] == 10
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("days", ["0", "366", "abc", "1.5"])
+def test_settings_rejects_bad_expiration_days(log_file, settings_file, days, saved):
+    app, client = make_client(log_file)
+    if saved:
+        post_settings(app, client, check_interval_hours="168", expiration_days="10")
+    before = settings_file.read_text() if saved else None
+
+    response = post_settings(app, client, check_interval_hours="48", expiration_days=days)
+
+    assert response.status_code == 400
+    assert "Expiration days must be a whole number from 1 to 365" in response.get_data(as_text=True)
+    if saved:
+        assert settings_file.read_text() == before
+    else:
+        assert not settings_file.exists()
+
+
+@pytest.mark.parametrize("days", [0, 366, "10", 2.5, True])
+def test_invalid_stored_expiration_days_falls_back_to_4(log_file, settings_file, days):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text(json.dumps({"expiration_days": days}))
+    _, client = make_client(log_file)
+
+    assert 'required value="4"' in client.get("/settings").get_data(as_text=True)
+    assert "expiring within 4 days are resubmitted" in client.get("/").get_data(as_text=True)
 
 
 def test_dashboard_converts_times_with_daylight_saving(log_file, settings_file):
@@ -993,6 +1157,17 @@ def test_scheduler_first_step_runs_same_check_as_check_now(log_file, calls):
     assert (entries[3]["resubmitted"], entries[3]["expired_domains"]) == (2, ["b.example"])
 
 
+def test_scheduler_uses_saved_expiration_days(log_file, settings_file, calls):
+    calls.handler = api([listing(expiring(30)), listing(domain())])
+    _, step = scheduler(log_file)
+    settings_file.write_text(json.dumps({"expiration_days": 60}))
+
+    step(DUE)
+
+    assert [c.get_method() for c in calls] == ["GET", "POST", "GET"]
+    assert log_entries(log_file)[0]["expiration_days"] == 60
+
+
 def test_scheduler_waits_for_interval(log_file, calls):
     calls.handler = lambda request: FakeResponse(json.dumps(listing(domain())).encode())
     _, step = scheduler(log_file)
@@ -1094,7 +1269,7 @@ def test_scheduler_api_error_is_logged_and_counts_as_run(log_file, calls):
 
 
 def test_scheduler_unexpected_exception_does_not_propagate(log_file, calls, monkeypatch):
-    def boom(url, key):
+    def boom(url, key, days):
         raise RuntimeError(KEY)
 
     monkeypatch.setattr(certcentral, "check_domains", boom)

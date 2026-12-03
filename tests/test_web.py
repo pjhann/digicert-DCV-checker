@@ -607,6 +607,20 @@ def test_saved_expiration_days_widens_threshold(log_file, calls):
     assert "1 expiring within 15 days" in client.get("/").get_data(as_text=True)
 
 
+def test_one_expiration_day_is_singular(log_file, calls):
+    calls.handler = api([listing(domain())])
+    app, client = make_client(log_file)
+    post_settings(app, client, check_interval_hours="48", expiration_days="1")
+
+    post_check(app, client)
+
+    html = client.get("/").get_data(as_text=True)
+    assert "Checked 1 domains, 0 expired, 0 expiring within 1 day</" in html
+    assert ": 1 checked, 0 expired, 0 expiring within 1 day</p>" in html
+    assert "domains expiring within 1 day are resubmitted" in html
+    assert "1 days" not in html
+
+
 def test_missing_date_does_not_qualify(log_file, calls):
     no_date = domain()
     no_date["dcv_expiration"].update(ov=None, ev="")

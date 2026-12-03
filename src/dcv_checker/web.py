@@ -276,7 +276,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         fields = found_fields(found, days)
         message = (
             f"Checked {checked} domains, {fields['expired']} expired, "
-            f"{fields['expiring']} expiring within {days} days"
+            f"{fields['expiring']} expiring within {days} day{'s' if days != 1 else ''}"
         )
         write_log(**log, status=status, outcome="ok", checked=checked, **fields)
         if found:
@@ -322,7 +322,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
         return (
             f"{message}, {fields['expired']} still expired, "
-            f"{fields['expiring']} still expiring within {days} days"
+            f"{fields['expiring']} still expiring within {days} day{'s' if days != 1 else ''}"
         )
 
     def check_interval_hours(settings: dict) -> int:

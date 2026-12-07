@@ -28,7 +28,10 @@ the app process, so the Dockerfile keeps gunicorn at one worker
   time zone, excluded domains) are stored
   as JSON in `DCV_SETTINGS_FILE` (default `data/settings.json`). Dashboard
   times are shown in that time zone; the log stays in UTC. The single user's
-  password hash is in `DCV_AUTH_FILE` (default `data/auth.json`). The
+  password hash is in `DCV_AUTH_FILE` (default `data/auth.json`). Both files
+  are written atomically (a 0600 temp file in the same folder, then replace).
+  An unreadable settings file falls back to the last good settings read or
+  saved by the process, or pauses checks when there are none. The
   scheduler's on/off state and last automatic check time are in
   `scheduler.json` next to the settings file (default `data/scheduler.json`).
 - `tests/`: pytest tests

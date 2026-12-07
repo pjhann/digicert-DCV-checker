@@ -94,8 +94,13 @@ def make_client(log_file, key=KEY, **extra):
     return app, client
 
 
-def post_check(app, client):
-    return client.post("/check", data={"csrf_token": app.config["CSRF_TOKEN"]})
+def post_check(app, client, wait=True):
+    """Press Start now; by default wait until the background check releases the lock."""
+    response = client.post("/check", data={"csrf_token": app.config["CSRF_TOKEN"]})
+    if wait:
+        with app.extensions["dcv_check_lock"]:
+            pass
+    return response
 
 
 def log_entries(log_file):
@@ -308,7 +313,7 @@ def test_check_logs_and_lists_only_expired_names(log_file, calls):
     assert entry["expired_domains"] == ["a.example", "c.example"]
     assert "b.example" not in log_file.read_text()
     html = client.get("/").get_data(as_text=True)
-    assert "Checked 3 domains, 2 expired" in html
+    assert ": 3 checked, 2 expired, 0 expiring within 4 days</p>" in html
     assert "<li>a.example</li>" in html
     assert "<li>c.example</li>" in html
     assert "b.example" not in html
@@ -412,10 +417,6 @@ def test_check_resubmits_expired_and_rechecks(log_file, calls):
     assert (last["checked"], last["expired"], last["expired_domains"]) == (2, 1, ["b.example"])
     assert (last["resubmitted"], last["resubmit_failed"]) == (2, 0)
     html = client.get("/").get_data(as_text=True)
-    assert (
-        "Checked 3 domains, 2 expired, 0 expiring within 4 days, 2 resubmitted, "
-        "0 failed to resubmit, 1 still expired, 0 still expiring within 4 days"
-    ) in html
     assert "ok: resubmitted a.example" in html
     assert "ok: 2 checked, 1 expired, 0 expiring, 2 resubmitted, 0 failed" in html
     # Last check card shows the recheck
@@ -454,7 +455,7 @@ def test_check_resubmit_failure_does_not_stop_others(log_file, calls):
     assert (entries[2]["domain"], entries[2]["outcome"]) == ("b.example", "ok")
     assert (entries[3]["resubmitted"], entries[3]["resubmit_failed"]) == (1, 1)
     html = client.get("/").get_data(as_text=True)
-    assert "1 resubmitted, 1 failed to resubmit, 2 still expired, 0 still expiring" in html
+    assert "ok: 2 checked, 2 expired, 0 expiring, 1 resubmitted, 1 failed" in html
     assert "error: CertCentral returned an HTTP error (a.example)" in html
     assert KEY not in html
     assert KEY not in log_file.read_text()
@@ -469,7 +470,7 @@ def test_check_without_expired_does_not_resubmit(log_file, calls):
     assert [c.get_method() for c in calls] == ["GET"]
     assert len(log_entries(log_file)) == 1
     html = client.get("/").get_data(as_text=True)
-    assert "Checked 1 domains, 0 expired, 0 expiring within 4 days" in html
+    assert ": 1 checked, 0 expired, 0 expiring within 4 days</p>" in html
     assert "failed to resubmit" not in html
     assert KEY not in log_file.read_text()
 
@@ -495,11 +496,8 @@ def test_check_recheck_failure_is_logged(log_file, calls):
         "error": "CertCentral rejected the API key",
     }
     html = client.get("/").get_data(as_text=True)
-    assert (
-        "Checked 1 domains, 1 expired, 0 expiring within 4 days, 1 resubmitted, "
-        "0 failed to resubmit; "
-        "recheck failed: CertCentral rejected the API key"
-    ) in html
+    assert ": 1 checked, 1 expired, 0 expiring within 4 days</p>" in html
+    assert "error: CertCentral rejected the API key" in html
     assert KEY not in html
     assert KEY not in log_file.read_text()
 
@@ -564,7 +562,7 @@ def test_check_resubmits_expiring_domain(log_file, calls):
     assert (first["expiring"], first["expiring_domains"]) == (1, ["soon.example"])
     assert first["expiration_days"] == 4
     html = client.get("/").get_data(as_text=True)
-    assert "Checked 2 domains, 0 expired, 1 expiring within 4 days" in html
+    assert "ok: 2 checked, 0 expired, 1 expiring</td>" in html
 
 
 def test_check_reports_still_expiring_after_recheck(log_file, calls):
@@ -576,9 +574,6 @@ def test_check_reports_still_expiring_after_recheck(log_file, calls):
     last = log_entries(log_file)[-1]
     assert (last["expiring"], last["expiring_domains"]) == (1, ["soon.example"])
     html = client.get("/").get_data(as_text=True)
-    assert (
-        "1 resubmitted, 0 failed to resubmit, 0 still expired, 1 still expiring within 4 days"
-    ) in html
     assert ": 1 checked, 0 expired, 1 expiring within 4 days</p>" in html
     assert "<li>soon.example (expiring soon)</li>" in html
     assert "ok: 1 checked, 0 expired, 1 expiring, 1 resubmitted, 0 failed" in html
@@ -604,7 +599,7 @@ def test_saved_expiration_days_widens_threshold(log_file, calls):
 
     assert [c.get_method() for c in calls] == ["GET", "POST", "GET"]
     assert log_entries(log_file)[0]["expiration_days"] == 15
-    assert "1 expiring within 15 days" in client.get("/").get_data(as_text=True)
+    assert log_entries(log_file)[0]["expiring"] == 1
 
 
 def test_one_expiration_day_is_singular(log_file, calls):
@@ -615,7 +610,6 @@ def test_one_expiration_day_is_singular(log_file, calls):
     post_check(app, client)
 
     html = client.get("/").get_data(as_text=True)
-    assert "Checked 1 domains, 0 expired, 0 expiring within 1 day</" in html
     assert ": 1 checked, 0 expired, 0 expiring within 1 day</p>" in html
     assert "domains expiring within 1 day are resubmitted" in html
     assert "1 days" not in html
@@ -1405,12 +1399,66 @@ def test_check_now_refused_while_check_running(log_file, calls):
     app, client = make_client(log_file)
 
     with app.extensions["dcv_check_lock"]:
-        response = post_check(app, client)
+        response = post_check(app, client, wait=False)
 
     assert response.status_code == 303
     assert calls == []
     assert not log_file.exists()
     assert "A check is already running" in client.get("/").get_data(as_text=True)
+
+
+def test_check_running_in_background(log_file, calls, monkeypatch):
+    release = threading.Event()
+    checks = []
+
+    def blocked(url, key, days):
+        checks.append(key)
+        release.wait(10)
+        return 1, [], 200
+
+    monkeypatch.setattr(certcentral, "check_domains", blocked)
+    app, client = make_client(log_file)
+    lock = app.extensions["dcv_check_lock"]
+
+    response = post_check(app, client, wait=False)
+
+    assert response.status_code == 303
+    assert response.headers["Location"] == "/"
+    assert lock.locked()
+    assert client.get("/health").status_code == 200
+    html = client.get("/").get_data(as_text=True)
+    assert "Check started" in html
+    assert '<p id="check-status" role="status">Check running...</p>' in html
+    assert '<button type="submit" disabled>Start now</button>' in html
+    post_check(app, client, wait=False)
+    assert "A check is already running" in client.get("/").get_data(as_text=True)
+    assert not log_file.exists()
+
+    release.set()
+    with lock:
+        pass
+
+    assert len(checks) == 1
+    [entry] = log_entries(log_file)
+    assert (entry["operation"], entry["outcome"], entry["checked"]) == ("list_domains", "ok", 1)
+    html = client.get("/").get_data(as_text=True)
+    assert '<p id="check-status" role="status"></p>' in html
+    assert '<button type="submit">Start now</button>' in html
+
+
+def test_check_unexpected_exception_releases_lock(log_file, calls, monkeypatch):
+    def boom(url, key, days):
+        raise RuntimeError(KEY)
+
+    monkeypatch.setattr(certcentral, "check_domains", boom)
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    [entry] = log_entries(log_file)
+    assert entry["error"] == "Unexpected error: RuntimeError"
+    assert not app.extensions["dcv_check_lock"].locked()
+    assert KEY not in log_file.read_text()
 
 
 STOPPED = '<span class="stopped">Stopped</span>'

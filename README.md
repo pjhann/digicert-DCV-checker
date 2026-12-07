@@ -62,10 +62,13 @@ Stop it with `docker compose -f compose.npm.yaml down`.
 2. Create the admin account on first open. Older images log in with
    `admin@example.com` / `changeme` instead; change it at once.
 3. Add a Proxy Host for your domain that forwards to scheme `http`, host `app`,
-   port `8000`, and request an SSL certificate for it on the SSL tab.
+   port `8000`, and request an SSL certificate for it on the SSL tab. Turn on
+   **Force SSL** and **HSTS** there too: the proxy host also answers plain HTTP
+   on port 80, and the app must not be used over plain HTTP.
 
 Follow-up: the app's session cookie is not yet marked Secure and the app does
-not read proxy headers.
+not read proxy headers. Until that is done, Force SSL is what keeps the login
+password and session cookie off plain HTTP.
 
 ## Updating dependencies
 

@@ -51,6 +51,9 @@ Recent API calls card has a Refresh button that reloads the page.
 - `tests/`: pytest tests
 - `constraints.txt`: pins the runtime and dev versions; the Dockerfile and dev
   setup install with it, and the README explains how to update it.
+- `compose.yaml`: the app only, on `127.0.0.1:8000`. `compose.npm.yaml`: the
+  app plus Nginx Proxy Manager; the app is not published, NPM admin is on
+  `127.0.0.1:81`.
 - `factory/`, `.claude/`: the software factory
 
 ## Rules

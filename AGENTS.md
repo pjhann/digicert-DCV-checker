@@ -37,8 +37,10 @@ Recent API calls card has a Refresh button that reloads the page.
   times are shown in that time zone; the log stays in UTC. The single user's
   password hash and session version are in `DCV_AUTH_FILE` (default
   `data/auth.json`); a password change writes a new version, which ends every
-  other session. The login lock (10 failures, 15 minutes) is kept in memory
-  only. Both files
+  other session. The login lock is per client IP (`request.remote_addr`, the
+  forwarded address when `DCV_TRUST_PROXY` is on): 10 failures lock that IP
+  for 15 minutes. It is kept in memory only, in a table bounded to
+  `LOGIN_MAX_TRACKED_IPS` (1024) addresses. Both files
   are written atomically (a 0600 temp file in the same folder, then replace).
   An unreadable settings file falls back to the last good settings read or
   saved by the process, or pauses checks when there are none. The

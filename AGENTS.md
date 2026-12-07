@@ -31,7 +31,10 @@ once; the dashboard shows "Check running..." while the lock is held.
   time zone, excluded domains) are stored
   as JSON in `DCV_SETTINGS_FILE` (default `data/settings.json`). Dashboard
   times are shown in that time zone; the log stays in UTC. The single user's
-  password hash is in `DCV_AUTH_FILE` (default `data/auth.json`). Both files
+  password hash and session version are in `DCV_AUTH_FILE` (default
+  `data/auth.json`); a password change writes a new version, which ends every
+  other session. The login lock (10 failures, 15 minutes) is kept in memory
+  only. Both files
   are written atomically (a 0600 temp file in the same folder, then replace).
   An unreadable settings file falls back to the last good settings read or
   saved by the process, or pauses checks when there are none. The

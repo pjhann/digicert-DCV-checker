@@ -11,7 +11,7 @@ services:
     restart: unless-stopped
 
   npm:
-    image: jc21/nginx-proxy-manager:latest
+    image: jc21/nginx-proxy-manager:2.17.1
     ports:
       - "80:80"
       - "443:443"

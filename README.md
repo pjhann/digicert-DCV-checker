@@ -55,6 +55,9 @@ docker compose -f compose.npm.yaml up -d --build
 ```
 
 Stop it with `docker compose -f compose.npm.yaml down`.
+The NPM image is pinned to a release tag; to update it, set a newer tag from
+the [NPM releases](https://github.com/NginxProxyManager/nginx-proxy-manager/releases)
+in `compose.npm.yaml` and run the start command again.
 
 1. Open the NPM admin UI at <http://127.0.0.1:81>. It listens on localhost
    only; on a remote host use an SSH tunnel such as

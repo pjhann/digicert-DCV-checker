@@ -103,8 +103,10 @@ is `DCV_ADMIN_PASSWORD`; when that is unset, it is `Change-me`. You must
 change it on first login. Only its hash is stored, in `data/auth.json` on the
 `data` volume.
 
-10 failed logins in a row lock the login for 15 minutes. The lock is kept in
-memory, so a restart clears it. Changing the password logs out every other
+The login lock is per client IP: 10 failed logins in a row from one IP lock
+that IP for 15 minutes, while other IPs can still log in. Behind Nginx Proxy
+Manager the IP is the forwarded client address. The lock is kept in memory, so
+a restart clears it. Changing the password logs out every other
 session.
 
 Don't expose the app beyond `127.0.0.1`, or on any network, until the first

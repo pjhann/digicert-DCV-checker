@@ -43,6 +43,26 @@ Settings and `auth.json` are saved atomically (a 0600 temp file, then replace),
 and if the settings file can't be read the app uses the last good settings, or
 pauses checks until you save the settings again.
 
+## Updating dependencies
+
+The exact versions live in `constraints.txt`; `pyproject.toml` keeps the
+allowed ranges. Install for development with the pins:
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -c constraints.txt -e ".[dev]"
+```
+
+To update:
+
+1. Create a fresh venv and install without constraints
+   (`pip install -e ".[dev]"`), or raise a single version in `constraints.txt`
+   and install with it.
+2. Regenerate the file with `pip freeze --exclude-editable > constraints.txt`
+   (on Windows, keep the `colorama` line).
+3. Run `ruff check .`, `ruff format --check .` and `pytest -q`.
+4. Rebuild the image with `docker compose up -d --build`.
+
 ## Login
 
 There is one user, `admin` unless `DCV_ADMIN_USER` is set. The first password

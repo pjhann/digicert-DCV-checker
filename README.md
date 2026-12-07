@@ -18,7 +18,10 @@ Running or Stopped. Checks that were on stay on after a restart (the state is
 saved in `data/scheduler.json`); the next check is due one interval after the
 last one, or right away if that time has passed. Start now runs the check in
 the background: the dashboard shows "Check running..." until it finishes, and
-after a reload the result appears in Last check and Recent API calls.
+after a reload the result appears in Last check and Recent API calls. A
+domain that stays expired or expiring is resubmitted at most 10 times; after
+that checks still list it but skip it, and the dashboard marks it as skipped.
+Its count resets once a check no longer finds it expired or expiring.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 
@@ -32,7 +35,8 @@ docker compose up -d --build
 ```
 
 The app listens on <http://127.0.0.1:8000>. Stop it with `docker compose down`.
-Settings are kept in the `data` volume and the API log in the `logs` volume.
+Settings and the resubmit attempt counts (`data/resubmit_attempts.json`) are
+kept in the `data` volume and the API log in the `logs` volume.
 Settings and `auth.json` are saved atomically (a 0600 temp file, then replace),
 and if the settings file can't be read the app uses the last good settings, or
 pauses checks until you save the settings again.

@@ -55,6 +55,7 @@ def config(log_file, **extra):
         "DCV_LOG_FILE": str(log_file),
         "DCV_SETTINGS_FILE": str(settings_file),
         "DCV_AUTH_FILE": str(log_file.with_name("auth.json")),
+        "DCV_ATTEMPTS_FILE": str(settings_file.with_name("resubmit_attempts.json")),
         "DCV_ADMIN_PASSWORD": INITIAL,
         "DCV_SCHEDULER": False,
         **extra,
@@ -422,7 +423,8 @@ def test_check_resubmits_expired_and_rechecks(log_file, calls):
     # Last check card shows the recheck
     assert ": 2 checked, 1 expired, 0 expiring within 4 days</p>" in html
     assert (
-        "Expired domains and domains expiring within 4 days are resubmitted with persistent DCV."
+        "Expired domains and domains expiring within 4 days are resubmitted with persistent DCV,"
+        " up to 10 times while they stay that way."
     ) in html
     assert KEY not in html
     assert KEY not in log_file.read_text()
@@ -1964,3 +1966,142 @@ def test_failed_state_save_does_not_break_checks(log_file, monkeypatch, calls, c
     app.extensions["dcv_scheduler"](datetime.now(UTC) + timedelta(days=3))
     assert len(calls) == 2
     assert "could not save the scheduler state" in capsys.readouterr().out
+
+
+def attempts_file(log_file):
+    return log_file.parent.parent / "data" / "resubmit_attempts.json"
+
+
+def always_expired(submit=None):
+    """Handler that lists a.example as expired on every GET."""
+    a, _ = expired_pair()
+    return api(iter(lambda: listing(a), None), submit)
+
+
+def check_methods(app, client, calls):
+    """Run one manual check and return the HTTP methods it used."""
+    calls.clear()
+    post_check(app, client)
+    return [c.get_method() for c in calls]
+
+
+def test_eleventh_check_skips_domain_at_resubmit_limit(log_file, calls):
+    calls.handler = always_expired()
+    app, client = make_client(log_file)
+
+    for _ in range(10):
+        assert check_methods(app, client, calls) == ["GET", "POST", "GET"]
+        assert calls[1].full_url == f"{certcentral.DEFAULT_API_URL}/domain/11/validation"
+    assert check_methods(app, client, calls) == ["GET", "GET"]
+
+    first, skip, recheck = log_entries(log_file)[-3:]
+    assert skip == {
+        "time": skip["time"],
+        "operation": "submit_validation",
+        "domain": "a.example",
+        "domain_id": 11,
+        "status": None,
+        "outcome": "skipped",
+        "reason": "Resubmit limit of 10 reached",
+    }
+    assert first["skipped_domains"] == recheck["skipped_domains"] == ["a.example"]
+    assert (recheck["resubmitted"], recheck["resubmit_failed"]) == (0, 0)
+    assert recheck["resubmit_skipped"] == 1
+    assert json.loads(attempts_file(log_file).read_text()) == {"a.example": 10}
+    html = client.get("/").get_data(as_text=True)
+    assert "skipped: resubmit limit reached (a.example)" in html
+    assert "ok: 1 checked, 1 expired, 0 expiring, 0 resubmitted, 0 failed, 1 skipped" in html
+    assert "<li>a.example (resubmit limit reached, no longer resubmitted)</li>" in html
+    assert (
+        "Expired domains and domains expiring within 4 days are resubmitted with persistent DCV,"
+        " up to 10 times while they stay that way."
+    ) in html
+    assert 'class="error">error: None (a.example)' not in html
+
+
+def test_failed_submissions_count_toward_limit(log_file, calls):
+    calls.handler = always_expired(raise_server_error)
+    app, client = make_client(log_file)
+
+    for _ in range(10):
+        assert check_methods(app, client, calls) == ["GET", "POST", "GET"]
+    assert check_methods(app, client, calls) == ["GET", "GET"]
+    assert log_entries(log_file)[-2]["outcome"] == "skipped"
+
+
+def test_resubmit_attempts_survive_restart(log_file, calls):
+    calls.handler = always_expired()
+    app, client = make_client(log_file)
+    for _ in range(10):
+        post_check(app, client)
+
+    app = create_app(config(log_file, DIGICERT_API_KEY=KEY))
+    client = app.test_client()
+    login(app, client, password=NEW)
+
+    assert check_methods(app, client, calls) == ["GET", "GET"]
+    text = attempts_file(log_file).read_text()
+    assert json.loads(text) == {"a.example": 10}
+    assert KEY not in text
+
+
+@pytest.mark.parametrize("gone_in", ["check", "recheck"])
+def test_recovered_domain_count_resets(log_file, calls, gone_in):
+    a, _ = expired_pair()
+    calls.handler = always_expired()
+    app, client = make_client(log_file)
+    for _ in range(10):
+        post_check(app, client)
+
+    if gone_in == "check":
+        calls.handler = api([listing(domain())])
+        assert check_methods(app, client, calls) == ["GET"]
+    else:
+        # The domain is still listed, so it is skipped, but the recheck finds it valid.
+        calls.handler = api([listing(a), listing(domain(name="a.example"))])
+        assert check_methods(app, client, calls) == ["GET", "GET"]
+    assert json.loads(attempts_file(log_file).read_text()) == {}
+
+    calls.handler = always_expired()
+    assert check_methods(app, client, calls) == ["GET", "POST", "GET"]
+    assert json.loads(attempts_file(log_file).read_text()) == {"a.example": 1}
+
+
+def test_recheck_failure_keeps_counts(log_file, calls):
+    a, _ = expired_pair()
+    calls.handler = api([listing(a), raise_unauthorized])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert json.loads(attempts_file(log_file).read_text()) == {"a.example": 1}
+
+
+@pytest.mark.parametrize("text", ["{secret-looking-text", "[1, 2]", '{"a.example": "10"}'])
+def test_unreadable_attempts_file_counts_from_zero(log_file, calls, capsys, text):
+    path = attempts_file(log_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    calls.handler = always_expired()
+    app, client = make_client(log_file)
+
+    assert check_methods(app, client, calls) == ["GET", "POST", "GET"]
+
+    assert json.loads(path.read_text()) == {"a.example": 1}
+    out = capsys.readouterr().out
+    assert text not in out
+    if text.startswith("{secret"):
+        assert "could not read the attempts file" in out
+        assert "JSONDecodeError" in out
+
+
+def test_excluded_domain_never_counted_or_skipped(log_file, settings_file, calls):
+    save_excluded(settings_file, ["a.example"])
+    calls.handler = always_expired()
+    app, client = make_client(log_file)
+
+    for _ in range(11):
+        assert check_methods(app, client, calls) == ["GET"]
+
+    assert "a.example" not in log_file.read_text()
+    assert json.loads(attempts_file(log_file).read_text()) == {}

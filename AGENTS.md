@@ -40,6 +40,10 @@ once; the dashboard shows "Check running..." while the lock is held.
   saved by the process, or pauses checks when there are none. The
   scheduler's on/off state and last automatic check time are in
   `scheduler.json` next to the settings file (default `data/scheduler.json`).
+  Resubmit attempts per domain are counted in `DCV_ATTEMPTS_FILE` (default
+  `data/resubmit_attempts.json`). A domain is resubmitted at most 10 times
+  (fixed, not a setting) while it stays expired or expiring; its count resets
+  once a check no longer finds it expired or expiring.
 - `tests/`: pytest tests
 - `factory/`, `.claude/`: the software factory
 

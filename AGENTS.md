@@ -27,7 +27,9 @@ once; the dashboard shows "Check running..." while the lock is held.
   client that lists domains and submits validation in `certcentral.py`,
   page templates in `templates/`, sharing the sidebar layout in `base.html`).
   API calls are logged as JSON lines to `DCV_LOG_FILE` (default
-  `logs/api.log`). Settings (saved API key, check interval, expiration days,
+  `logs/api.log`). It rotates at `DCV_LOG_MAX_BYTES` (default 5242880) and
+  keeps `DCV_LOG_BACKUPS` old files (default 3, `api.log.1` newest); the
+  dashboard reads only the tail of the current file plus `api.log.1`. Settings (saved API key, check interval, expiration days,
   time zone, excluded domains) are stored
   as JSON in `DCV_SETTINGS_FILE` (default `data/settings.json`). Dashboard
   times are shown in that time zone; the log stays in UTC. The single user's

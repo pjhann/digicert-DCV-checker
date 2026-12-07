@@ -1583,3 +1583,119 @@ def test_scheduler_skips_excluded_domains(log_file, settings_file, calls):
     entries = log_entries(log_file)
     assert (entries[0]["checked"], entries[0]["expired_domains"]) == (1, ["keep.test"])
     assert (entries[-1]["checked"], entries[-1]["expired_domains"]) == (0, [])
+
+
+def state_file(settings_file):
+    return settings_file.with_name("scheduler.json")
+
+
+def restart(log_file):
+    """Logged-in client on a new app with the same files, as after a restart."""
+    app, client = new_client(log_file, DIGICERT_API_KEY=KEY)
+    login(app, client, password=NEW)
+    return app, client
+
+
+def test_started_state_survives_restart(log_file, settings_file, calls):
+    calls.handler = ok_listing
+    app, _ = make_client(log_file)
+    app.extensions["dcv_start"](START)
+
+    app, client = restart(log_file)
+    step = app.extensions["dcv_scheduler"]
+
+    assert RUNNING in client.get("/").get_data(as_text=True)
+    step(DUE - timedelta(seconds=1))
+    assert calls == []
+    step(DUE)
+    assert len(calls) == 1
+    assert KEY not in state_file(settings_file).read_text()
+
+
+def test_overdue_check_runs_at_first_step_after_restart(log_file, calls):
+    calls.handler = ok_listing
+    scheduler(log_file)
+
+    app = create_app(config(log_file, DIGICERT_API_KEY=KEY))
+    app.extensions["dcv_scheduler"](DUE + timedelta(days=10))
+
+    assert len(calls) == 1
+
+
+def test_stop_survives_restart(log_file, calls):
+    calls.handler = ok_listing
+    app, client = make_client(log_file)
+    post_check(app, client)
+    client.post("/stop", data=csrf(app))
+
+    app, client = restart(log_file)
+
+    assert STOPPED in client.get("/").get_data(as_text=True)
+    app.extensions["dcv_scheduler"](datetime.now(UTC) + timedelta(days=100))
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '{"started": true, "last_auto": "garbage"}',
+        '{"started": true, "last_auto": "2026-01-01T00:00:00"}',
+        '{"started": true, "last_auto": 5}',
+        '{"started": "yes", "last_auto": "2026-01-01T00:00:00+00:00"}',
+    ],
+)
+def test_corrupt_state_file_means_stopped(log_file, settings_file, calls, text):
+    make_client(log_file)
+    state_file(settings_file).write_text(text)
+
+    app, client = restart(log_file)
+
+    assert STOPPED in client.get("/").get_data(as_text=True)
+    app.extensions["dcv_scheduler"](DUE + timedelta(days=100))
+    assert calls == []
+
+
+def test_automatic_check_saves_last_auto(log_file, settings_file, calls):
+    calls.handler = ok_listing
+    _, step = scheduler(log_file)
+
+    step(DUE)
+
+    state = json.loads(state_file(settings_file).read_text())
+    assert state == {"started": True, "last_auto": DUE.isoformat()}
+
+
+def test_saving_settings_leaves_state_file_unchanged(log_file, settings_file, calls):
+    calls.handler = ok_listing
+    app, client = make_client(log_file)
+    post_check(app, client)
+    before = state_file(settings_file).read_bytes()
+
+    post_settings(app, client, api_key=KEY, check_interval_hours="7", expiration_days="4")
+
+    assert state_file(settings_file).read_bytes() == before
+    assert KEY not in before.decode()
+    settings = json.loads(settings_file.read_text())
+    assert "started" not in settings
+    assert "last_auto" not in settings
+
+
+def test_failed_state_save_does_not_break_checks(log_file, monkeypatch, calls, capsys):
+    calls.handler = ok_listing
+    app, client = make_client(log_file)
+    real_write_text = type(log_file).write_text
+
+    def fail_state(path, *args, **kwargs):
+        if path.name == "scheduler.json.tmp":
+            raise OSError("disk full")
+        return real_write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(log_file), "write_text", fail_state)
+
+    assert post_check(app, client).status_code == 303
+    assert len(calls) == 1
+    app.extensions["dcv_scheduler"](datetime.now(UTC) + timedelta(days=3))
+    assert len(calls) == 2
+    assert "could not save the scheduler state" in capsys.readouterr().out

@@ -12,7 +12,8 @@ names and fields there; don't guess them. The check page (which resubmits
 domains that are expired or expire within the Expiration days setting, default
 4, with persistent DCV), API log, settings page and scheduled
 check exist. The scheduler stays idle until Start now is pressed, and Stop
-turns it off again; that state is kept in memory only. The schedule lives in
+turns it off again; the on/off state and last automatic check time are saved
+in `scheduler.json` next to the settings file, so they survive a restart. The schedule lives in
 the app process, so the Dockerfile keeps gunicorn at one worker
 (`--workers 1`); more workers would each run checks.
 
@@ -27,7 +28,9 @@ the app process, so the Dockerfile keeps gunicorn at one worker
   time zone, excluded domains) are stored
   as JSON in `DCV_SETTINGS_FILE` (default `data/settings.json`). Dashboard
   times are shown in that time zone; the log stays in UTC. The single user's
-  password hash is in `DCV_AUTH_FILE` (default `data/auth.json`).
+  password hash is in `DCV_AUTH_FILE` (default `data/auth.json`). The
+  scheduler's on/off state and last automatic check time are in
+  `scheduler.json` next to the settings file (default `data/scheduler.json`).
 - `tests/`: pytest tests
 - `factory/`, `.claude/`: the software factory
 

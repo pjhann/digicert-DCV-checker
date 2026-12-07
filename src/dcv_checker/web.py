@@ -391,9 +391,33 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("settings"), 303)
 
     check_lock = threading.Lock()
-    last_auto: datetime | None = None
-    started = False
+    state_file = settings_file.with_name("scheduler.json")
+    state_lock = threading.Lock()
     key_missing_logged = False
+
+    def load_state() -> tuple[bool, datetime | None]:
+        """Saved on/off state and last automatic check; anything unreadable means off."""
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            saved = datetime.fromisoformat(state["last_auto"])
+        except (OSError, ValueError, TypeError, KeyError):
+            return False, None
+        if state.get("started") is not True or saved.tzinfo is None:
+            return False, None
+        return True, saved
+
+    def save_state(on: bool, last: datetime | None) -> None:
+        # Replace atomically; a failed save only costs the state after a restart.
+        data = {"started": on, "last_auto": last.isoformat() if last else None}
+        try:
+            with state_lock:
+                tmp = state_file.with_name(state_file.name + ".tmp")
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(state_file)
+        except OSError:
+            print("WARNING: could not save the scheduler state", flush=True)
+
+    started, last_auto = load_state()
 
     def start(now: datetime) -> None:
         """Turn on automatic checks, timed from the first press only."""
@@ -402,11 +426,13 @@ def create_app(test_config: dict | None = None) -> Flask:
             # Set the schedule first: the scheduler thread reads started without the lock.
             last_auto = now
             started = True
+            save_state(True, now)
 
     def stop() -> None:
         """Turn off automatic checks; a check already running finishes."""
         nonlocal started
         started = False
+        save_state(False, last_auto)
 
     def scheduler_step(now: datetime) -> None:
         """One wake-up of the scheduler: run an automatic check when it is due."""
@@ -425,6 +451,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                     key_missing_logged = True
                 return
             last_auto = now
+            save_state(True, now)
             key_missing_logged = False
             with check_lock:
                 run_check(key)

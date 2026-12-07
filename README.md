@@ -14,8 +14,9 @@ interval in hours, the expiration days (1 to 15, default 4), the time zone for
 dashboard times (default UTC) and excluded domains (one exact name per line,
 ignoring case) that checks skip and never resubmit. Pressing
 Start now also starts automatic checks every check interval (default 48 hours) until Stop is pressed; the dashboard shows them as
-Running or Stopped. After a restart they stay off until Start now is pressed
-again.
+Running or Stopped. Checks that were on stay on after a restart (the state is
+saved in `data/scheduler.json`); the next check is due one interval after the
+last one, or right away if that time has passed.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 

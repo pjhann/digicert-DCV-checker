@@ -345,6 +345,25 @@ def test_last_check_renders_old_entry_without_names(log_file):
     assert "No completed check yet" not in html
 
 
+@pytest.mark.parametrize("with_entry", [False, True])
+def test_recent_api_calls_has_refresh_button(log_file, with_entry):
+    if with_entry:
+        log_file.parent.mkdir(parents=True)
+        entry = {"time": "2026-01-01T00:00:00+00:00", "operation": "list_domains", "status": 200}
+        log_file.write_text(
+            json.dumps({**entry, "outcome": "ok", "checked": 5, "expired": 1}) + "\n"
+        )
+    _, client = make_client(log_file)
+
+    html = client.get("/").get_data(as_text=True)
+
+    assert ("No API calls yet" in html) is not with_entry
+    button = '<button type="button" id="refresh-log">Refresh</button>'
+    assert html.index('id="recent-api-calls"') < html.index(button)
+    assert 'history.replaceState(null, "", "/#recent-api-calls");' in html
+    assert "location.reload();" in html
+
+
 def test_expired_domain_without_name_is_unexpected(log_file, calls):
     expired = domain(ov_status="expired")
     del expired["name"]

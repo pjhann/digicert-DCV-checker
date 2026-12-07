@@ -4,8 +4,10 @@ import hmac
 import json
 import os
 import secrets
+import tempfile
 import threading
 import traceback
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, available_timezones
@@ -26,6 +28,9 @@ MIN_PASSWORD_LENGTH = 12
 DEFAULT_PASSWORD = "Change-me"
 OPEN_ENDPOINTS = ("health", "login", "static")
 SCHEDULER_WAKE_SECONDS = 60
+SETTINGS_ERROR = (
+    "The settings file cannot be read; checks are paused until settings are saved again"
+)
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -52,15 +57,30 @@ def create_app(test_config: dict | None = None) -> Flask:
     auth_file = Path(app.config["DCV_AUTH_FILE"])
     auth_file.parent.mkdir(parents=True, exist_ok=True)
 
+    def write_private(path: Path, text: str) -> None:
+        """Replace path atomically with a 0600 file, so a failed write keeps the old one."""
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
+        try:
+            os.chmod(path, 0o600)  # on Windows this only sets the read-only flag
+        except OSError:
+            pass
+
     def load_auth() -> dict:
         return json.loads(auth_file.read_text(encoding="utf-8"))
 
     def save_auth(password: str, must_change: bool) -> None:
-        # Replace atomically so a failed write never leaves a broken auth file.
-        tmp = auth_file.with_name(auth_file.name + ".tmp")
         data = {"hash": generate_password_hash(password), "must_change": must_change}
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.replace(auth_file)
+        write_private(auth_file, json.dumps(data))
 
     if not auth_file.exists():
         initial = app.config["DCV_ADMIN_PASSWORD"]
@@ -89,22 +109,30 @@ def create_app(test_config: dict | None = None) -> Flask:
                 continue  # skip a partly written line instead of breaking the page
         return entries[::-1]
 
-    def read_settings() -> dict:
+    last_good: dict | None = None
+
+    def read_settings() -> dict | None:
+        """Saved settings; the last good ones if the file is unreadable, None if there are none."""
+        nonlocal last_good
         # Read on every request so several gunicorn workers see the same settings.
         try:
             settings = json.loads(settings_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return {}
-        return settings if isinstance(settings, dict) else {}
+        except (OSError, ValueError) as error:
+            problem = type(error).__name__  # never the message: it could quote the file
+        else:
+            if isinstance(settings, dict):
+                last_good = settings
+                return settings
+            problem = "not a JSON object"
+        print(f"WARNING: could not read the settings file {settings_file}: {problem}", flush=True)
+        return last_good
 
     def write_settings(settings: dict) -> None:
-        fd = os.open(settings_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(settings, f)
-        try:
-            os.chmod(settings_file, 0o600)  # on Windows this only sets the read-only flag
-        except OSError:
-            pass
+        nonlocal last_good
+        write_private(settings_file, json.dumps(settings))
+        last_good = settings
 
     def api_key(settings: dict) -> str | None:
         return settings.get("api_key") or app.config["DIGICERT_API_KEY"]
@@ -222,8 +250,11 @@ def create_app(test_config: dict | None = None) -> Flask:
     def index():
         entries = recent_entries()
         settings = read_settings()
+        settings_error = settings is None
+        settings = settings or {}
         return render_template(
             "index.html",
+            settings_error=settings_error,
             api_url=app.config["DIGICERT_API_URL"],
             key_set=bool(api_key(settings)),
             zone=time_zone(settings),
@@ -242,7 +273,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("A check is already running")
             return redirect(url_for("index"), 303)
         try:
-            message = run_check(api_key(read_settings()))
+            message = run_check(read_settings())
         finally:
             check_lock.release()
         flash(message)
@@ -255,14 +286,17 @@ def create_app(test_config: dict | None = None) -> Flask:
         flash("Automatic checks stopped")
         return redirect(url_for("index"), 303)
 
-    def run_check(key: str | None) -> str:
+    def run_check(settings: dict | None) -> str:
         """One check shared by "Start now" and the scheduler; the caller holds check_lock."""
         log = {"operation": "list_domains"}
+        if settings is None:
+            write_log(**log, status=None, outcome="error", error=SETTINGS_ERROR)
+            return SETTINGS_ERROR
+        key = api_key(settings)
         if not key:
             message = "API key is not set"
             write_log(**log, status=None, outcome="error", error=message)
             return message
-        settings = read_settings()
         days = expiration_days(settings)
         # Pass exclusions only when some are saved, so a check without them calls as before.
         excluded = (set(names),) if (names := excluded_domains(settings)) else ()
@@ -351,12 +385,12 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.get("/settings")
     def settings():
-        return render_settings(read_settings())
+        return render_settings(read_settings() or {})
 
     @app.post("/settings")
     def save_settings():
         check_csrf()
-        current = read_settings()
+        current = read_settings() or {}
         try:
             interval = int(request.form.get("check_interval_hours", ""))
         except ValueError:
@@ -394,6 +428,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     state_file = settings_file.with_name("scheduler.json")
     state_lock = threading.Lock()
     key_missing_logged = False
+    settings_error_logged = False
 
     def load_state() -> tuple[bool, datetime | None]:
         """Saved on/off state and last automatic check; anything unreadable means off."""
@@ -436,25 +471,32 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     def scheduler_step(now: datetime) -> None:
         """One wake-up of the scheduler: run an automatic check when it is due."""
-        nonlocal last_auto, key_missing_logged
+        nonlocal last_auto, key_missing_logged, settings_error_logged
         try:
             if not started:
                 return
             settings = read_settings()
+            if settings is None:
+                # Stay due so the check runs at the first wake-up after settings are saved.
+                if not settings_error_logged:
+                    run_check(None)
+                    settings_error_logged = True
+                return
+            settings_error_logged = False
             if last_auto and now - last_auto < timedelta(hours=check_interval_hours(settings)):
                 return
             key = api_key(settings)
             if not key:
                 # Stay due so the check runs at the first wake-up after a key is saved.
                 if not key_missing_logged:
-                    run_check(None)
+                    run_check(settings)
                     key_missing_logged = True
                 return
             last_auto = now
             save_state(True, now)
             key_missing_logged = False
             with check_lock:
-                run_check(key)
+                run_check(settings)
         except Exception as error:  # noqa: BLE001 - nothing may stop the scheduler loop
             try:
                 # Log only the type: an unexpected message could carry account data.

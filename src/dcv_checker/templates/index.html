@@ -3,6 +3,9 @@
 {% block content %}
   <section class="card">
     <h2>Check</h2>
+    {% if settings_error %}
+    <p class="error" role="alert">The settings file cannot be read, so checks are paused until settings are saved again.</p>
+    {% endif %}
     <p>API URL: <code>{{ api_url }}</code></p>
     <p>API key: {{ "set" if key_set else "not set" }}</p>
     <form id="check-form" method="post" action="{{ url_for('check') }}">

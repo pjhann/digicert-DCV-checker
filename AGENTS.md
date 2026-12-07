@@ -53,7 +53,10 @@ Recent API calls card has a Refresh button that reloads the page.
   setup install with it, and the README explains how to update it.
 - `compose.yaml`: the app only, on `127.0.0.1:8000`. `compose.npm.yaml`: the
   app plus Nginx Proxy Manager; the app is not published, NPM admin is on
-  `127.0.0.1:81`.
+  `127.0.0.1:81`. `DCV_TRUST_PROXY` (off by default; set in
+  `compose.npm.yaml`) enables Werkzeug `ProxyFix` for one hop
+  (`X-Forwarded-For`, `X-Forwarded-Proto`). The session cookie is Secure on
+  HTTPS requests, and always HttpOnly and SameSite=Lax.
 - `factory/`, `.claude/`: the software factory
 
 ## Rules

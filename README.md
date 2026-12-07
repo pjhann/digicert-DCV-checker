@@ -69,9 +69,12 @@ in `compose.npm.yaml` and run the start command again.
    **Force SSL** and **HSTS** there too: the proxy host also answers plain HTTP
    on port 80, and the app must not be used over plain HTTP.
 
-Follow-up: the app's session cookie is not yet marked Secure and the app does
-not read proxy headers. Until that is done, Force SSL is what keeps the login
-password and session cookie off plain HTTP.
+`compose.npm.yaml` sets `DCV_TRUST_PROXY`, so the app trusts NPM's
+`X-Forwarded-Proto` and `X-Forwarded-For` headers (one hop) and marks the
+session cookie Secure over HTTPS. Force SSL and HSTS are still recommended,
+because the proxy host also answers plain HTTP and a login there would send the
+password in the clear. Do not set `DCV_TRUST_PROXY` when the app port is
+reachable without the proxy: clients could then spoof those headers.
 
 ## Updating dependencies
 

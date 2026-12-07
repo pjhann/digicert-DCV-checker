@@ -64,10 +64,11 @@ def config(log_file, **extra):
     }
 
 
-def login(app, client, username="admin", password=INITIAL):
+def login(app, client, username="admin", password=INITIAL, **kwargs):
     return client.post(
         "/login",
         data={"csrf_token": app.config["CSRF_TOKEN"], "username": username, "password": password},
+        **kwargs,
     )
 
 
@@ -1231,8 +1232,12 @@ def clock(monkeypatch):
     return clock
 
 
-def fail_logins(app, client, count):
-    return [login(app, client, password="wrong").status_code for _ in range(count)]
+def fail_logins(app, client, count, **kwargs):
+    return [login(app, client, password="wrong", **kwargs).status_code for _ in range(count)]
+
+
+def from_ip(ip):
+    return {"environ_base": {"REMOTE_ADDR": ip}}
 
 
 def test_tenth_failed_login_locks(log_file, clock):
@@ -1281,6 +1286,69 @@ def test_successful_login_resets_failures(log_file, clock):
     fail_logins(app, client, 9)
     assert login(app, client).status_code == 303
     assert fail_logins(app, client, 9) == [401] * 9
+
+
+def test_lock_is_per_client_ip(log_file, clock):
+    app, client = new_client(log_file)
+    a, b = from_ip("10.0.0.1"), from_ip("10.0.0.2")
+
+    assert fail_logins(app, client, 10, **a) == [401] * 9 + [429]
+    assert login(app, client, password="wrong", **b).status_code == 401
+    assert "Too many" not in client.get("/login", **b).get_data(as_text=True)
+    assert "Too many" in client.get("/login", **a).get_data(as_text=True)
+    response = login(app, client, **b)
+    assert response.status_code == 303
+    assert response.location == "/"
+    assert "10.0.0.2" not in app.extensions["dcv_login_failures"]
+
+
+def test_ended_lock_is_dropped_and_gives_fresh_attempts(log_file, clock):
+    app, client = new_client(log_file)
+    table = app.extensions["dcv_login_failures"]
+    fail_logins(app, client, 10, **from_ip("10.0.0.1"))
+    assert "10.0.0.1" in table
+
+    clock.now += 15 * 60 + 1
+    assert "Too many" not in client.get("/login", **from_ip("10.0.0.2")).get_data(as_text=True)
+    assert "10.0.0.1" not in table
+    assert fail_logins(app, client, 10, **from_ip("10.0.0.1")) == [401] * 9 + [429]
+
+
+def test_tracked_ips_are_bounded_and_unlocked_evicted_first(log_file, clock, monkeypatch):
+    monkeypatch.setattr("dcv_checker.web.LOGIN_MAX_TRACKED_IPS", 3)
+    app, client = new_client(log_file)
+    table = app.extensions["dcv_login_failures"]
+    fail_logins(app, client, 10, **from_ip("10.0.0.1"))  # oldest entry, locked
+
+    for i in range(2, 8):
+        login(app, client, password="wrong", **from_ip(f"10.0.0.{i}"))
+        assert len(table) <= 3
+
+    assert list(table) == ["10.0.0.1", "10.0.0.6", "10.0.0.7"]
+    assert login(app, client, **from_ip("10.0.0.1")).status_code == 429
+
+
+def test_all_locked_evicts_oldest_locked(log_file, clock, monkeypatch):
+    monkeypatch.setattr("dcv_checker.web.LOGIN_MAX_TRACKED_IPS", 2)
+    app, client = new_client(log_file)
+    table = app.extensions["dcv_login_failures"]
+    for i in (1, 2):
+        fail_logins(app, client, 10, **from_ip(f"10.0.0.{i}"))
+
+    login(app, client, password="wrong", **from_ip("10.0.0.3"))
+
+    assert list(table) == ["10.0.0.2", "10.0.0.3"]
+    assert login(app, client, **from_ip("10.0.0.2")).status_code == 429
+
+
+@pytest.mark.parametrize("trust", [True, False])
+def test_lock_uses_forwarded_address_only_behind_trusted_proxy(log_file, clock, trust):
+    app, client = new_client(log_file, DCV_TRUST_PROXY=trust)
+    other = {"X-Forwarded-For": "203.0.113.10"}
+
+    assert fail_logins(app, client, 10, headers=FORWARDED) == [401] * 9 + [429]
+    assert list(app.extensions["dcv_login_failures"]) == ["203.0.113.9" if trust else "127.0.0.1"]
+    assert login(app, client, headers=other).status_code == (303 if trust else 429)
 
 
 def test_wrong_current_password_does_not_lock_login(log_file, clock):

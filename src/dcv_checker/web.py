@@ -35,6 +35,7 @@ MIN_PASSWORD_LENGTH = 12
 DEFAULT_PASSWORD = "Change-me"
 LOGIN_MAX_FAILURES = 10
 LOGIN_LOCK_MINUTES = 15
+LOGIN_MAX_TRACKED_IPS = 1024
 OPEN_ENDPOINTS = ("health", "login", "static")
 SCHEDULER_WAKE_SECONDS = 60
 RESUBMIT_LIMIT = 10
@@ -315,30 +316,45 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     # In memory: one gunicorn worker shares it, and a restart ends every session anyway.
     login_lock = threading.Lock()
-    login_failures = 0
-    locked_until = 0.0
+    # client address -> (failures, locked_until), least recently updated first
+    login_failures: dict[str | None, tuple[int, float]] = {}
 
-    def lock_message() -> str | None:
-        """The lock message while the login is locked, else None."""
+    def drop_ended_locks(now: float) -> None:
+        for ip in [ip for ip, (_, until) in login_failures.items() if 0 < until <= now]:
+            del login_failures[ip]
+
+    def lock_message(ip: str | None) -> str | None:
+        """The lock message while this address is locked, else None."""
         with login_lock:
-            left = locked_until - time.monotonic()
+            now = time.monotonic()
+            drop_ended_locks(now)
+            left = login_failures.get(ip, (0, now))[1] - now
         if left <= 0:
             return None
         minutes = max(1, math.ceil(left / 60))
         unit = "minute" if minutes == 1 else "minutes"
         return f"Too many failed attempts. Try again in {minutes} {unit}."
 
-    def record_login(ok: bool) -> None:
-        nonlocal login_failures, locked_until
+    def record_login(ip: str | None, ok: bool) -> None:
         with login_lock:
-            login_failures = 0 if ok else login_failures + 1
-            if login_failures >= LOGIN_MAX_FAILURES:
-                login_failures = 0
-                locked_until = time.monotonic() + LOGIN_LOCK_MINUTES * 60
+            now = time.monotonic()
+            drop_ended_locks(now)
+            failures, until = login_failures.pop(ip, (0, 0.0))
+            if ok:
+                return
+            while len(login_failures) >= LOGIN_MAX_TRACKED_IPS:
+                # Evict the oldest unlocked entry, or the oldest locked one if all are locked.
+                unlocked = (key for key, (_, end) in login_failures.items() if end <= now)
+                del login_failures[next(unlocked, next(iter(login_failures)))]
+            failures += 1
+            if failures >= LOGIN_MAX_FAILURES:
+                failures, until = 0, now + LOGIN_LOCK_MINUTES * 60
+            login_failures[ip] = (failures, until)
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
-        locked = lock_message()
+        ip = request.remote_addr
+        locked = lock_message(ip)
         error, status = locked, 200
         if request.method == "POST":
             check_csrf()
@@ -347,13 +363,13 @@ def create_app(test_config: dict | None = None) -> Flask:
                 user_ok = hmac.compare_digest(username, app.config["DCV_ADMIN_USER"].encode())
                 auth = load_auth()
                 password_ok = check_password_hash(auth["hash"], request.form.get("password", ""))
-                record_login(user_ok and password_ok)
+                record_login(ip, user_ok and password_ok)
                 if user_ok and password_ok:
                     session.clear()
                     session["logged_in"] = True
                     session["session_version"] = auth.get("session_version")
                     return redirect(url_for("index"), 303)
-                locked = lock_message()  # this failure may have started the lock
+                locked = lock_message(ip)  # this failure may have started the lock
                 error = locked or "Invalid username or password"
             status = 429 if locked else 401
         return render_template(
@@ -707,6 +723,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             wake.wait(SCHEDULER_WAKE_SECONDS)
 
     app.extensions["dcv_check_lock"] = check_lock
+    app.extensions["dcv_login_failures"] = login_failures
     app.extensions["dcv_write_log"] = write_log
     app.extensions["dcv_scheduler"] = scheduler_step
     app.extensions["dcv_start"] = start

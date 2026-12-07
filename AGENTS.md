@@ -10,7 +10,8 @@ A small Python (3.12+) web app that runs in a Docker container. Requirements:
 API documentation: <https://dev.digicert.com/certcentral-apis/>. Check endpoint
 names and fields there; don't guess them. The check page (which resubmits
 domains that are expired or expire within the Expiration days setting, default
-4, with persistent DCV), API log, settings page and scheduled
+4, with persistent DCV; the dashboard shows a banner when a domain is at the
+resubmit limit or the last check failed), API log, settings page and scheduled
 check exist. The scheduler stays idle until Start now is pressed, and Stop
 turns it off again; the on/off state and last automatic check time are saved
 in `scheduler.json` next to the settings file, so they survive a restart. The schedule lives in

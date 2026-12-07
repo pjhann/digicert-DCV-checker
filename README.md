@@ -44,6 +44,29 @@ Settings and `auth.json` are saved atomically (a 0600 temp file, then replace),
 and if the settings file can't be read the app uses the last good settings, or
 pauses checks until you save the settings again.
 
+### With Nginx Proxy Manager
+
+`compose.npm.yaml` runs the app behind Nginx Proxy Manager (NPM), which
+publishes ports 80 and 443. The app port is not published in this setup; NPM
+reaches it at `app:8000` on the compose network.
+
+```bash
+docker compose -f compose.npm.yaml up -d --build
+```
+
+Stop it with `docker compose -f compose.npm.yaml down`.
+
+1. Open the NPM admin UI at <http://127.0.0.1:81>. It listens on localhost
+   only; on a remote host use an SSH tunnel such as
+   `ssh -L 81:127.0.0.1:81 <host>`.
+2. Create the admin account on first open. Older images log in with
+   `admin@example.com` / `changeme` instead; change it at once.
+3. Add a Proxy Host for your domain that forwards to scheme `http`, host `app`,
+   port `8000`, and request an SSL certificate for it on the SSL tab.
+
+Follow-up: the app's session cookie is not yet marked Secure and the app does
+not read proxy headers.
+
 ## Updating dependencies
 
 The exact versions live in `constraints.txt`; `pyproject.toml` keeps the

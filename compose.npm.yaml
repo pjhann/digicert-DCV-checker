@@ -1,0 +1,29 @@
+services:
+  app:
+    build: .
+    # Not published: reached only through Nginx Proxy Manager at app:8000.
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - logs:/app/logs
+      - data:/app/data
+    restart: unless-stopped
+
+  npm:
+    image: jc21/nginx-proxy-manager:latest
+    ports:
+      - "80:80"
+      - "443:443"
+      # Admin UI on localhost only.
+      - "127.0.0.1:81:81"
+    volumes:
+      - npm_data:/data
+      - npm_letsencrypt:/etc/letsencrypt
+    restart: unless-stopped
+
+volumes:
+  logs:
+  data:
+  npm_data:
+  npm_letsencrypt:

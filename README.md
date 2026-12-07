@@ -16,7 +16,9 @@ ignoring case) that checks skip and never resubmit. Pressing
 Start now also starts automatic checks every check interval (default 48 hours) until Stop is pressed; the dashboard shows them as
 Running or Stopped. Checks that were on stay on after a restart (the state is
 saved in `data/scheduler.json`); the next check is due one interval after the
-last one, or right away if that time has passed.
+last one, or right away if that time has passed. Start now runs the check in
+the background: the dashboard shows "Check running..." until it finishes, and
+after a reload the result appears in Last check and Recent API calls.
 
 API documentation: <https://dev.digicert.com/certcentral-apis/>
 

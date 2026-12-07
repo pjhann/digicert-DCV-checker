@@ -15,7 +15,10 @@ check exist. The scheduler stays idle until Start now is pressed, and Stop
 turns it off again; the on/off state and last automatic check time are saved
 in `scheduler.json` next to the settings file, so they survive a restart. The schedule lives in
 the app process, so the Dockerfile keeps gunicorn at one worker
-(`--workers 1`); more workers would each run checks.
+(`--workers 1`); more workers would each run checks. It adds `--threads 4` so
+other pages and `/health` answer while a request is served. Start now runs the
+check in a background thread (`dcv-check`) under `check_lock` and redirects at
+once; the dashboard shows "Check running..." while the lock is held.
 
 ## Layout
 

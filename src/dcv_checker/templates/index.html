@@ -75,6 +75,14 @@
 
   <section class="card" id="recent-api-calls">
     <h2>Recent API calls</h2>
+    <button type="button" id="refresh-log">Refresh</button>
+    <script>
+      // replaceState + reload: a fragment-only link would just scroll when the URL already ends in it.
+      document.getElementById("refresh-log").addEventListener("click", () => {
+        history.replaceState(null, "", "{{ url_for('index') }}#recent-api-calls");
+        location.reload();
+      });
+    </script>
     {% if entries %}
     <div class="scroll" tabindex="0" role="region" aria-label="Recent API calls table">
     <table>

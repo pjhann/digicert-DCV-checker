@@ -18,7 +18,8 @@ Running or Stopped. Checks that were on stay on after a restart (the state is
 saved in `data/scheduler.json`); the next check is due one interval after the
 last one, or right away if that time has passed. Start now runs the check in
 the background: the dashboard shows "Check running..." until it finishes, and
-after a reload the result appears in Last check and Recent API calls. A
+the Refresh button on the Recent API calls card reloads the dashboard to show
+the result in Last check and Recent API calls. A
 domain that stays expired or expiring is resubmitted at most 10 times; after
 that checks still list it but skip it, and the dashboard marks it as skipped.
 Its count resets once a check no longer finds it expired or expiring.

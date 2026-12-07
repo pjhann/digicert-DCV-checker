@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import threading
 from datetime import UTC, datetime, timedelta
 from http.client import IncompleteRead
@@ -2105,3 +2106,117 @@ def test_excluded_domain_never_counted_or_skipped(log_file, settings_file, calls
 
     assert "a.example" not in log_file.read_text()
     assert json.loads(attempts_file(log_file).read_text()) == {}
+
+
+def log_error(app, text):
+    app.extensions["dcv_write_log"](
+        operation="list_domains", status=None, outcome="error", error=text
+    )
+
+
+def error_entry(text):
+    return {
+        "time": "2026-01-15T09:00:00+00:00",
+        "operation": "list_domains",
+        "status": None,
+        "outcome": "error",
+        "error": text,
+    }
+
+
+def log_rows(client):
+    return re.findall(r'<td class="error">error: (entry \d+)</td>', client.get("/").get_data(True))
+
+
+def log_files(log_file):
+    return sorted(log_file.parent.glob("api.log*"))
+
+
+def test_log_rotates_at_limit_and_keeps_backups(log_file):
+    app = create_app(config(log_file, DCV_LOG_MAX_BYTES=500, DCV_LOG_BACKUPS=2))
+    for i in range(50):
+        log_error(app, f"entry {i}")
+
+    assert [path.name for path in log_files(log_file)] == ["api.log", "api.log.1", "api.log.2"]
+    for path in log_files(log_file):
+        assert path.stat().st_size <= 500
+        assert all(json.loads(line) for line in path.read_text().splitlines())
+    kept = [json.loads(line)["error"] for line in log_file.read_text().splitlines()]
+    assert kept[-1] == "entry 49"
+
+
+def test_log_entry_larger_than_limit_gets_its_own_file(log_file):
+    app = create_app(config(log_file, DCV_LOG_MAX_BYTES=50))
+    for i in range(3):
+        log_error(app, f"entry {i}")
+
+    assert [path.name for path in log_files(log_file)] == ["api.log", "api.log.1", "api.log.2"]
+    for i, name in enumerate(["api.log.2", "api.log.1", "api.log"]):
+        [entry] = log_entries(log_file.with_name(name))
+        assert entry["error"] == f"entry {i}"
+
+
+@pytest.mark.parametrize(
+    ("name", "default"), [("DCV_LOG_MAX_BYTES", 5242880), ("DCV_LOG_BACKUPS", 3)]
+)
+@pytest.mark.parametrize("value", ["0", "-1", "abc", None])
+def test_log_limits_fall_back_to_default(log_file, monkeypatch, name, default, value):
+    if value is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, value)
+    assert create_app(config(log_file)).config[name] == default
+    assert create_app(config(log_file, **{name: value})).config[name] == default
+
+
+def test_log_limits_from_environment(log_file, monkeypatch):
+    monkeypatch.setenv("DCV_LOG_MAX_BYTES", "1234")
+    monkeypatch.setenv("DCV_LOG_BACKUPS", "7")
+    app = create_app(config(log_file))
+    assert (app.config["DCV_LOG_MAX_BYTES"], app.config["DCV_LOG_BACKUPS"]) == (1234, 7)
+
+
+def test_log_tail_read_of_large_file(log_file):
+    write_log_entries(log_file, *(error_entry(f"entry {i}") for i in range(3000)))
+    assert log_file.stat().st_size > 4 * 65536
+    _, client = make_client(log_file)
+
+    assert log_rows(client) == [f"entry {i}" for i in range(2999, 2979, -1)]
+
+
+def test_log_read_right_after_rotation(log_file):
+    write_log_entries(log_file, *(error_entry(f"entry {i}") for i in range(40)))
+    log_file.replace(log_file.with_name("api.log.1"))
+    write_log_entries(log_file.with_name("api.log.2"), error_entry("entry 999"))
+    write_log_entries(log_file, error_entry("entry 40"))
+    _, client = make_client(log_file)
+
+    assert log_rows(client) == [f"entry {i}" for i in range(40, 20, -1)]
+
+
+def test_log_read_skips_partly_written_line(log_file):
+    write_log_entries(log_file, *(error_entry(f"entry {i}") for i in range(5)))
+    with log_file.open("a") as f:
+        f.write('{"time": "2026-01-15T09:00:00+00:00", "operation": "list_')
+    _, client = make_client(log_file)
+
+    assert log_rows(client) == [f"entry {i}" for i in range(4, -1, -1)]
+
+
+def test_log_concurrent_writes_keep_whole_entries(log_file):
+    app = create_app(config(log_file, DCV_LOG_MAX_BYTES=400, DCV_LOG_BACKUPS=500))
+
+    def write(thread):
+        for i in range(25):
+            log_error(app, f"entry {thread}-{i}")
+
+    threads = [threading.Thread(target=write, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    files = log_files(log_file)
+    assert len(files) < 500  # nothing was deleted
+    errors = [entry["error"] for path in files for entry in log_entries(path)]
+    assert sorted(errors) == sorted(f"entry {t}-{i}" for t in range(8) for i in range(25))

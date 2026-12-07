@@ -20,6 +20,9 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from dcv_checker import certcentral
 
 RECENT_ENTRIES = 20
+DEFAULT_LOG_MAX_BYTES = 5242880
+DEFAULT_LOG_BACKUPS = 3
+LOG_READ_BLOCK = 65536
 DEFAULT_INTERVAL_HOURS = 48
 INTERVAL_ERROR = "Check interval must be a whole number of hours from 1 to 8760"
 DEFAULT_EXPIRATION_DAYS = 4
@@ -38,12 +41,23 @@ SETTINGS_ERROR = (
 )
 
 
+def positive_int(value, default: int) -> int:
+    """value as a positive integer, or default when it is missing or not one."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
 def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__)
     app.config.update(
         DIGICERT_API_KEY=os.environ.get("DIGICERT_API_KEY") or None,
         DIGICERT_API_URL=os.environ.get("DIGICERT_API_URL") or certcentral.DEFAULT_API_URL,
         DCV_LOG_FILE=os.environ.get("DCV_LOG_FILE") or "logs/api.log",
+        DCV_LOG_MAX_BYTES=os.environ.get("DCV_LOG_MAX_BYTES"),
+        DCV_LOG_BACKUPS=os.environ.get("DCV_LOG_BACKUPS"),
         DCV_SETTINGS_FILE=os.environ.get("DCV_SETTINGS_FILE") or "data/settings.json",
         DCV_ADMIN_USER=os.environ.get("DCV_ADMIN_USER") or "admin",
         DCV_ADMIN_PASSWORD=os.environ.get("DCV_ADMIN_PASSWORD") or None,
@@ -56,6 +70,11 @@ def create_app(test_config: dict | None = None) -> Flask:
     )
     if test_config:
         app.config.update(test_config)
+    for name, default in (
+        ("DCV_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES),
+        ("DCV_LOG_BACKUPS", DEFAULT_LOG_BACKUPS),
+    ):
+        app.config[name] = positive_int(app.config[name], default)
     log_file = Path(app.config["DCV_LOG_FILE"])
     log_file.parent.mkdir(parents=True, exist_ok=True)
     settings_file = Path(app.config["DCV_SETTINGS_FILE"])
@@ -105,21 +124,62 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
         save_auth(initial, must_change=True)
 
+    # One lock for writes and reads, so no thread splits an entry or holds the file during a rename.
+    log_lock = threading.Lock()
+    log_max_bytes = app.config["DCV_LOG_MAX_BYTES"]
+    log_backups = app.config["DCV_LOG_BACKUPS"]
+
+    def log_backup(n: int) -> Path:
+        return log_file.with_name(f"{log_file.name}.{n}")
+
     def write_log(**fields) -> None:
         entry = {"time": datetime.now(UTC).isoformat(timespec="seconds"), **fields}
-        with log_file.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        line = (json.dumps(entry) + "\n").encode("utf-8")
+        with log_lock:
+            try:
+                size = log_file.stat().st_size
+            except FileNotFoundError:
+                size = 0
+            if size and size + len(line) > log_max_bytes:
+                log_backup(log_backups).unlink(missing_ok=True)
+                for n in range(log_backups - 1, 0, -1):
+                    if log_backup(n).exists():
+                        os.replace(log_backup(n), log_backup(n + 1))
+                os.replace(log_file, log_backup(1))
+            with log_file.open("ab") as f:
+                f.write(line)
 
-    def recent_entries() -> list[dict]:
-        if not log_file.exists():
+    def tail_entries(path: Path) -> list[dict]:
+        """The last RECENT_ENTRIES entries of path, newest first, read from the end."""
+        try:
+            f = path.open("rb")
+        except FileNotFoundError:
             return []
+        with f:
+            pos = f.seek(0, os.SEEK_END)
+            data = b""
+            while pos > 0 and data.count(b"\n") <= RECENT_ENTRIES:
+                step = min(LOG_READ_BLOCK, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + data
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        if pos > 0:
+            lines = lines[1:]  # the first line may have started before the read
         entries = []
-        for line in log_file.read_text(encoding="utf-8").splitlines()[-RECENT_ENTRIES:]:
+        for line in lines[-RECENT_ENTRIES:]:
             try:
                 entries.append(json.loads(line))
             except ValueError:
                 continue  # skip a partly written line instead of breaking the page
         return entries[::-1]
+
+    def recent_entries() -> list[dict]:
+        with log_lock:
+            entries = tail_entries(log_file)
+            if len(entries) < RECENT_ENTRIES:
+                entries += tail_entries(log_backup(1))[: RECENT_ENTRIES - len(entries)]
+        return entries
 
     last_good: dict | None = None
 
@@ -624,6 +684,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             wake.wait(SCHEDULER_WAKE_SECONDS)
 
     app.extensions["dcv_check_lock"] = check_lock
+    app.extensions["dcv_write_log"] = write_log
     app.extensions["dcv_scheduler"] = scheduler_step
     app.extensions["dcv_start"] = start
     app.extensions["dcv_stop"] = stop

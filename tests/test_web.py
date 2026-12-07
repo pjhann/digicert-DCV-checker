@@ -2220,3 +2220,82 @@ def test_log_concurrent_writes_keep_whole_entries(log_file):
     assert len(files) < 500  # nothing was deleted
     errors = [entry["error"] for path in files for entry in log_entries(path)]
     assert sorted(errors) == sorted(f"entry {t}-{i}" for t in range(8) for i in range(25))
+
+
+def banner_page(log_file, entries=(), attempts=None):
+    """Dashboard HTML and its banner text after writing log entries (oldest first) and attempts."""
+    log_file.parent.mkdir(parents=True)
+    log_file.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    if attempts is not None:
+        attempts_file(log_file).parent.mkdir(parents=True, exist_ok=True)
+        attempts_file(log_file).write_text(json.dumps(attempts))
+    _, client = make_client(log_file)
+    html = client.get("/").get_data(as_text=True)
+    match = re.search(r'<p class="error" role="alert">(.*?)</p>', html, re.DOTALL)
+    return html, match.group(1) if match else ""
+
+
+def list_entry(outcome, time="2026-01-01T00:00:00+00:00"):
+    entry = {"time": time, "operation": "list_domains", "status": 200, "outcome": outcome}
+    if outcome == "ok":
+        return {**entry, "checked": 3, "expired": 0}
+    return {**entry, "status": 500, "error": "CertCentral said boom"}
+
+
+def test_no_banner_without_log_or_attempts(log_file, calls):
+    html, _ = banner_page(log_file)
+
+    assert "resubmit limit and" not in html
+    assert "The last check failed" not in html
+    assert 'href="#recent-api-calls"' not in html
+    assert 'id="recent-api-calls"' in html
+
+
+def test_no_banner_after_ok_check_below_limit(log_file, calls):
+    html, _ = banner_page(log_file, [list_entry("ok")], {"a.example": 9})
+
+    assert "resubmit limit and" not in html
+    assert "The last check failed" not in html
+    assert 'href="#recent-api-calls"' not in html
+
+
+def test_banner_counts_domains_at_resubmit_limit(log_file, calls):
+    attempts = {"a.example": 10, "b.example": 12, "c.example": 3}
+    html, banner = banner_page(log_file, [list_entry("ok")], attempts)
+
+    assert "2 domains reached the resubmit limit and are being skipped" in banner
+    assert 'href="#recent-api-calls"' in banner
+    assert "The last check failed" not in html
+    assert not any(name in banner for name in attempts)
+
+
+def test_banner_singular_resubmit_limit(log_file, calls):
+    _, banner = banner_page(log_file, attempts={"a.example": 10})
+
+    assert "1 domain reached the resubmit limit and is being skipped" in banner
+    assert "a.example" not in banner
+
+
+def test_banner_shows_failed_last_check(log_file, calls):
+    html, banner = banner_page(log_file, [list_entry("error")])
+
+    assert "The last check failed" in banner
+    assert 'href="#recent-api-calls"' in banner
+    assert "CertCentral said boom" not in banner
+    assert KEY not in html
+    assert "resubmit limit and" not in html
+
+
+def test_banner_shows_both_messages(log_file, calls):
+    _, banner = banner_page(log_file, [list_entry("error")], {"a.example": 10, "b.example": 11})
+
+    assert "2 domains reached the resubmit limit and are being skipped" in banner
+    assert "The last check failed" in banner
+
+
+def test_banner_clears_after_later_ok_check(log_file, calls):
+    entries = [list_entry("error"), list_entry("ok", time="2026-01-02T00:00:00+00:00")]
+    html, _ = banner_page(log_file, entries)
+
+    assert "The last check failed" not in html
+    assert 'href="#recent-api-calls"' not in html

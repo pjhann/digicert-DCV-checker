@@ -383,6 +383,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         settings = read_settings()
         settings_error = settings is None
         settings = settings or {}
+        newest = next((e for e in entries if e.get("operation") == "list_domains"), None)
         return render_template(
             "index.html",
             settings_error=settings_error,
@@ -393,6 +394,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             csrf_token=app.config["CSRF_TOKEN"],
             entries=entries,
             last_check=last_check(entries),
+            limit_count=sum(count >= RESUBMIT_LIMIT for count in read_attempts().values()),
+            last_check_failed=bool(newest) and newest.get("outcome") == "error",
             running=started,
             checking=check_lock.locked(),
         )

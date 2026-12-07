@@ -599,6 +599,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     check_lock = threading.Lock()
     state_file = settings_file.with_name("scheduler.json")
     state_lock = threading.Lock()
+    # Stop and the scheduler's save of the "on" state; never held during a check.
+    switch_lock = threading.Lock()
     key_missing_logged = False
     settings_error_logged = False
 
@@ -638,8 +640,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     def stop() -> None:
         """Turn off automatic checks; a check already running finishes."""
         nonlocal started
-        started = False
-        save_state(False, last_auto)
+        with switch_lock:
+            started = False
+            save_state(False, last_auto)
 
     def scheduler_step(now: datetime) -> None:
         """One wake-up of the scheduler: run an automatic check when it is due."""
@@ -664,8 +667,12 @@ def create_app(test_config: dict | None = None) -> Flask:
                     run_check(settings)
                     key_missing_logged = True
                 return
-            last_auto = now
-            save_state(True, now)
+            with switch_lock:
+                # Stop may have run since the check at the top; it must win.
+                if not started:
+                    return
+                last_auto = now
+                save_state(True, now)
             key_missing_logged = False
             with check_lock:
                 run_check(settings)

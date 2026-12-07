@@ -1935,6 +1935,42 @@ def test_automatic_check_saves_last_auto(log_file, settings_file, calls):
     assert state == {"started": True, "last_auto": DUE.isoformat()}
 
 
+def test_stop_before_automatic_save_keeps_state_off(log_file, settings_file, monkeypatch, calls):
+    app, step = scheduler(log_file)
+    real_read_text = type(log_file).read_text
+
+    def stop_first(path, *args, **kwargs):
+        # Stop lands after the scheduler's first started check, before its save.
+        if path.name == "settings.json":
+            app.extensions["dcv_stop"]()
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(log_file), "read_text", stop_first)
+    step(DUE)
+    monkeypatch.setattr(type(log_file), "read_text", real_read_text)
+
+    assert json.loads(state_file(settings_file).read_text())["started"] is False
+    assert calls == []
+    step(DUE + timedelta(days=10))
+    assert calls == []
+
+
+def test_stop_during_automatic_check_keeps_state_off(log_file, settings_file, calls):
+    app, step = scheduler(log_file)
+
+    def stop_mid_check(request):
+        app.extensions["dcv_stop"]()
+        return ok_listing(request)
+
+    calls.handler = stop_mid_check
+    step(DUE)
+
+    assert len(calls) == 1
+    assert json.loads(state_file(settings_file).read_text())["started"] is False
+    step(DUE + timedelta(days=10))
+    assert len(calls) == 1
+
+
 def test_saving_settings_leaves_state_file_unchanged(log_file, settings_file, calls):
     calls.handler = ok_listing
     app, client = make_client(log_file)

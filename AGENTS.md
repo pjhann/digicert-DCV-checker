@@ -48,6 +48,8 @@ once; the dashboard shows "Check running..." while the lock is held.
   (fixed, not a setting) while it stays expired or expiring; its count resets
   once a check no longer finds it expired or expiring.
 - `tests/`: pytest tests
+- `constraints.txt`: pins the runtime and dev versions; the Dockerfile and dev
+  setup install with it, and the README explains how to update it.
 - `factory/`, `.claude/`: the software factory
 
 ## Rules
@@ -62,7 +64,7 @@ Development is on Windows with Git Bash. In a fresh checkout:
 
 ```bash
 python -m venv .venv
-.venv/Scripts/python -m pip install -e ".[dev]"
+.venv/Scripts/python -m pip install -c constraints.txt -e ".[dev]"
 ```
 
 No env file is needed for tests or the skeleton app.

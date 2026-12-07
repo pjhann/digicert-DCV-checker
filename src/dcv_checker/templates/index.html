@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
 {% block content %}
+  {% if limit_count or last_check_failed %}
+  <p class="error" role="alert">
+    {%- if limit_count == 1 %}1 domain reached the resubmit limit and is being skipped. {% elif limit_count %}{{ limit_count }} domains reached the resubmit limit and are being skipped. {% endif %}
+    {%- if last_check_failed %}The last check failed. {% endif -%}
+    <a href="#recent-api-calls">See Recent API calls</a></p>
+  {% endif %}
   <section class="card">
     <h2>Check</h2>
     {% if settings_error %}
@@ -67,7 +73,7 @@
     {% endif %}
   </section>
 
-  <section class="card">
+  <section class="card" id="recent-api-calls">
     <h2>Recent API calls</h2>
     {% if entries %}
     <div class="scroll" tabindex="0" role="region" aria-label="Recent API calls table">

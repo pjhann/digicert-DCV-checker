@@ -31,6 +31,9 @@ docker compose up -d --build
 
 The app listens on <http://127.0.0.1:8000>. Stop it with `docker compose down`.
 Settings are kept in the `data` volume and the API log in the `logs` volume.
+Settings and `auth.json` are saved atomically (a 0600 temp file, then replace),
+and if the settings file can't be read the app uses the last good settings, or
+pauses checks until you save the settings again.
 
 ## Login
 

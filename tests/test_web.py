@@ -776,10 +776,82 @@ def test_corrupt_settings_file_uses_defaults(log_file, settings_file):
     settings_file.write_text("not json")
     _, client = make_client(log_file, key=None)
 
-    html = client.get("/settings").get_data(as_text=True)
+    response = client.get("/settings")
 
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
     assert "API key: not set" in html
     assert 'value="48"' in html
+
+
+def test_corrupt_settings_file_recovers_on_save(log_file, settings_file):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text("not json")
+    app, client = make_client(log_file)
+
+    post_settings(app, client, check_interval_hours="5")
+
+    assert json.loads(settings_file.read_text())["check_interval_hours"] == 5
+    assert "settings file cannot be read" not in client.get("/").get_data(as_text=True)
+
+
+def test_corrupt_settings_warning_omits_contents(log_file, settings_file, capsys):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text('{"api_key": "fake-api-key-in-file", ')
+    _, client = make_client(log_file)
+    capsys.readouterr()
+
+    client.get("/settings")
+
+    out = capsys.readouterr().out
+    assert f"WARNING: could not read the settings file {settings_file}: JSONDecodeError" in out
+    assert "fake-api-key-in-file" not in out
+
+
+def test_settings_not_object_warns(log_file, settings_file, capsys):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text("[1, 2]")
+    _, client = make_client(log_file)
+    capsys.readouterr()
+
+    client.get("/settings")
+
+    assert "not a JSON object" in capsys.readouterr().out
+
+
+def temp_files(path):
+    return [p.name for p in path.parent.iterdir() if p.name.startswith(path.name + ".")]
+
+
+def test_failed_settings_write_keeps_old_file(log_file, settings_file, monkeypatch):
+    app, client = make_client(log_file)
+    post_settings(app, client, check_interval_hours="5")
+    before = settings_file.read_bytes()
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("dcv_checker.web.os.replace", fail)
+    assert post_settings(app, client, check_interval_hours="7").status_code == 500
+
+    assert settings_file.read_bytes() == before
+    assert temp_files(settings_file) == []
+
+
+def test_failed_auth_write_keeps_old_file(log_file, monkeypatch):
+    app, client = new_client(log_file)
+    login(app, client)
+    auth_file = log_file.with_name("auth.json")
+    before = auth_file.read_bytes()
+
+    def fail(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("dcv_checker.web.os.fsync", fail)
+    assert change_password(app, client).status_code == 500
+
+    assert auth_file.read_bytes() == before
+    assert temp_files(auth_file) == []
 
 
 def test_legacy_days_setting_shows_hours_and_is_replaced_on_save(log_file, settings_file):
@@ -1537,6 +1609,57 @@ def test_check_skips_excluded_domains(log_file, settings_file, calls):
     assert (first["checked"], first["expired"], first["expired_domains"]) == (1, 1, ["keep.test"])
     assert (recheck["checked"], recheck["expired"], recheck["expired_domains"]) == (1, 0, [])
     assert "example.com" not in log_file.read_text()
+
+
+def test_corrupt_settings_at_startup_pauses_checks(log_file, settings_file, calls):
+    settings_file.parent.mkdir(parents=True)
+    settings_file.write_text("not json")
+    app, client = make_client(log_file)
+
+    response = client.post("/check", data=csrf(app), follow_redirects=True)
+
+    assert calls == []
+    html = response.get_data(as_text=True)
+    assert "The settings file cannot be read" in html
+    entry = log_entries(log_file)[-1]
+    assert (entry["operation"], entry["outcome"]) == ("list_domains", "error")
+    assert "settings file cannot be read" in entry["error"]
+    dashboard = client.get("/")
+    assert dashboard.status_code == 200
+    assert "settings file cannot be read, so checks are paused" in dashboard.get_data(as_text=True)
+
+    step = app.extensions["dcv_scheduler"]
+    step(datetime.now(UTC) + timedelta(days=3))
+    step(datetime.now(UTC) + timedelta(days=4))
+
+    assert calls == []
+    assert len(log_entries(log_file)) == 2
+
+
+def test_corrupt_settings_after_good_read_keeps_exclusions(log_file, settings_file, calls):
+    gone, keep = excluded_pair()
+    calls.handler = api([listing(gone, keep), listing(gone, domain(name="keep.test"))])
+    app, client = make_client(log_file)
+    post_settings(app, client, check_interval_hours="48", excluded_domains="example.com")
+    settings_file.write_text("not json")
+
+    post_check(app, client)
+
+    posts = [c.full_url for c in calls if c.get_method() == "POST"]
+    assert posts == [f"{certcentral.DEFAULT_API_URL}/domain/2/validation"]
+    assert "example.com" not in log_file.read_text()
+
+
+def test_missing_settings_file_checks_with_empty_settings(log_file, settings_file, calls):
+    calls.handler = api([listing(domain())])
+    app, client = make_client(log_file)
+
+    post_check(app, client)
+
+    assert not settings_file.exists()
+    entry = log_entries(log_file)[0]
+    assert (entry["outcome"], entry["checked"], entry["expired"]) == ("ok", 1, 0)
+    assert entry["expiration_days"] == 4
 
 
 def test_check_paginates_past_excluded_domains(log_file, settings_file, calls):

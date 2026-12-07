@@ -28,6 +28,7 @@ MIN_PASSWORD_LENGTH = 12
 DEFAULT_PASSWORD = "Change-me"
 OPEN_ENDPOINTS = ("health", "login", "static")
 SCHEDULER_WAKE_SECONDS = 60
+RESUBMIT_LIMIT = 10
 SETTINGS_ERROR = (
     "The settings file cannot be read; checks are paused until settings are saved again"
 )
@@ -43,6 +44,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         DCV_ADMIN_USER=os.environ.get("DCV_ADMIN_USER") or "admin",
         DCV_ADMIN_PASSWORD=os.environ.get("DCV_ADMIN_PASSWORD") or None,
         DCV_AUTH_FILE=os.environ.get("DCV_AUTH_FILE") or "data/auth.json",
+        DCV_ATTEMPTS_FILE=os.environ.get("DCV_ATTEMPTS_FILE") or "data/resubmit_attempts.json",
         DCV_SCHEDULER=True,
         SECRET_KEY=secrets.token_hex(),
         CSRF_TOKEN=secrets.token_urlsafe(),
@@ -56,6 +58,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     settings_file.parent.mkdir(parents=True, exist_ok=True)
     auth_file = Path(app.config["DCV_AUTH_FILE"])
     auth_file.parent.mkdir(parents=True, exist_ok=True)
+    attempts_file = Path(app.config["DCV_ATTEMPTS_FILE"])
+    attempts_file.parent.mkdir(parents=True, exist_ok=True)
 
     def write_private(path: Path, text: str) -> None:
         """Replace path atomically with a 0600 file, so a failed write keeps the old one."""
@@ -133,6 +137,30 @@ def create_app(test_config: dict | None = None) -> Flask:
         nonlocal last_good
         write_private(settings_file, json.dumps(settings))
         last_good = settings
+
+    def read_attempts() -> dict[str, int]:
+        """Resubmit attempts per domain name; empty if the file is missing or unreadable."""
+        try:
+            data = json.loads(attempts_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as error:
+            problem = type(error).__name__  # never the message: it could quote the file
+            print(
+                f"WARNING: could not read the attempts file {attempts_file}: {problem}", flush=True
+            )
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {k: v for k, v in data.items() if isinstance(k, str) and type(v) is int}
+
+    def write_attempts(attempts: dict[str, int]) -> None:
+        write_private(attempts_file, json.dumps(attempts))
+
+    def keep_listed(attempts: dict[str, int], domains: list[dict]) -> dict[str, int]:
+        """Drop the counts of domains no longer expired or expiring."""
+        names = {domain["name"] for domain in domains}
+        return {name: count for name, count in attempts.items() if name in names}
 
     def api_key(settings: dict) -> str | None:
         return settings.get("api_key") or app.config["DIGICERT_API_KEY"]
@@ -321,18 +349,30 @@ def create_app(test_config: dict | None = None) -> Flask:
         except certcentral.CheckError as error:
             write_log(**log, status=error.status, outcome="error", error=str(error))
             return str(error)
+        attempts = keep_listed(read_attempts(), found)
+        skipped = [d["name"] for d in found if attempts.get(d["name"], 0) >= RESUBMIT_LIMIT]
         fields = found_fields(found, days)
         message = (
             f"Checked {checked} domains, {fields['expired']} expired, "
             f"{fields['expiring']} expiring within {days} day{'s' if days != 1 else ''}"
         )
-        write_log(**log, status=status, outcome="ok", checked=checked, **fields)
+        write_log(
+            **log, status=status, outcome="ok", checked=checked, **fields, skipped_domains=skipped
+        )
         if found:
-            message = resubmit_and_recheck(key, message, found, days, excluded)
+            message = resubmit_and_recheck(key, message, found, days, excluded, attempts, skipped)
+        else:
+            write_attempts(attempts)
         return message
 
     def resubmit_and_recheck(
-        key: str, message: str, found: list[dict], days: int, excluded: tuple[set[str], ...]
+        key: str,
+        message: str,
+        found: list[dict],
+        days: int,
+        excluded: tuple[set[str], ...],
+        attempts: dict[str, int],
+        skipped: list[str],
     ) -> str:
         url = app.config["DIGICERT_API_URL"]
         resubmitted = failed = 0
@@ -342,6 +382,11 @@ def create_app(test_config: dict | None = None) -> Flask:
                 "domain": domain["name"],
                 "domain_id": domain["id"],
             }
+            if domain["name"] in skipped:
+                reason = f"Resubmit limit of {RESUBMIT_LIMIT} reached"
+                write_log(**log, status=None, outcome="skipped", reason=reason)
+                continue
+            attempts[domain["name"]] = attempts.get(domain["name"], 0) + 1
             try:
                 status = certcentral.submit_validation(url, key, domain["id"], domain["types"])
             except certcentral.CheckError as error:
@@ -350,7 +395,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             else:
                 resubmitted += 1
                 write_log(**log, status=status, outcome="ok")
-        message += f", {resubmitted} resubmitted, {failed} failed to resubmit"
+        write_attempts(attempts)
+        message += (
+            f", {resubmitted} resubmitted, {failed} failed to resubmit"
+            f", {len(skipped)} skipped at the resubmit limit"
+        )
         try:
             checked, still, status = certcentral.check_domains(url, key, days, *excluded)
         except certcentral.CheckError as error:
@@ -358,6 +407,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 operation="list_domains", status=error.status, outcome="error", error=str(error)
             )
             return f"{message}; recheck failed: {error}"
+        write_attempts(keep_listed(attempts, still))
         fields = found_fields(still, days)
         write_log(
             operation="list_domains",
@@ -367,6 +417,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             **fields,
             resubmitted=resubmitted,
             resubmit_failed=failed,
+            resubmit_skipped=len(skipped),
+            skipped_domains=skipped,
         )
         return (
             f"{message}, {fields['expired']} still expired, "

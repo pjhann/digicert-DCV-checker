@@ -38,7 +38,7 @@
         }
       });
     </script>
-    <p>Expired domains and domains expiring within {{ expiration_days }} day{{ "s" if expiration_days != 1 }} are resubmitted with persistent DCV.</p>
+    <p>Expired domains and domains expiring within {{ expiration_days }} day{{ "s" if expiration_days != 1 }} are resubmitted with persistent DCV, up to 10 times while they stay that way.</p>
   </section>
 
   <section class="card">
@@ -48,12 +48,14 @@
       {%- if last_check.expiring is defined and last_check.expiration_days is defined %}, {{ last_check.expiring }} expiring within {{ last_check.expiration_days }} day{{ "s" if last_check.expiration_days != 1 }}{% endif %}</p>
     {% if last_check.expired_domains is defined %}
     {% if last_check.expired_domains or last_check.expiring_domains %}
+    {% set skipped = last_check.skipped_domains or [] %}
+    {% set limit_note = " (resubmit limit reached, no longer resubmitted)" %}
     <ul>
       {% for name in last_check.expired_domains %}
-      <li>{{ name }}</li>
+      <li>{{ name }}{{ limit_note if name in skipped }}</li>
       {% endfor %}
       {% for name in last_check.expiring_domains or [] %}
-      <li>{{ name }} (expiring soon)</li>
+      <li>{{ name }} (expiring soon){{ limit_note if name in skipped }}</li>
       {% endfor %}
     </ul>
     {% else %}
@@ -81,12 +83,15 @@
           <td>{{ entry.status if entry.status is not none else "-" }}</td>
           {% if entry.operation == "submit_validation" and entry.outcome == "ok" %}
           <td>ok: resubmitted {{ entry.domain }}</td>
+          {% elif entry.operation == "submit_validation" and entry.outcome == "skipped" %}
+          <td>skipped: resubmit limit reached ({{ entry.domain }})</td>
           {% elif entry.operation == "submit_validation" %}
           <td class="error">error: {{ entry.error }} ({{ entry.domain }})</td>
           {% elif entry.outcome == "ok" %}
           <td>ok: {{ entry.checked }} checked, {{ entry.expired }} expired
             {%- if entry.expiring is defined %}, {{ entry.expiring }} expiring{% endif %}
-            {%- if entry.resubmitted is defined %}, {{ entry.resubmitted }} resubmitted, {{ entry.resubmit_failed }} failed{% endif %}</td>
+            {%- if entry.resubmitted is defined %}, {{ entry.resubmitted }} resubmitted, {{ entry.resubmit_failed }} failed{% endif %}
+            {%- if entry.resubmit_skipped is defined %}, {{ entry.resubmit_skipped }} skipped{% endif %}</td>
           {% else %}
           <td class="error">error: {{ entry.error }}</td>
           {% endif %}

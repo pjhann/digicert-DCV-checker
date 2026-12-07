@@ -263,6 +263,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             entries=entries,
             last_check=last_check(entries),
             running=started,
+            checking=check_lock.locked(),
         )
 
     @app.post("/check")
@@ -273,11 +274,24 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("A check is already running")
             return redirect(url_for("index"), 303)
         try:
-            message = run_check(read_settings())
+            settings = read_settings()
+            threading.Thread(
+                target=manual_check, args=(settings,), name="dcv-check", daemon=True
+            ).start()
+        except BaseException:
+            check_lock.release()
+            raise
+        flash("Check started")
+        return redirect(url_for("index"), 303)
+
+    def manual_check(settings: dict | None) -> None:
+        """Run a "Start now" check off the request; the request took check_lock for it."""
+        try:
+            run_check(settings)
+        except Exception as error:  # noqa: BLE001 - the lock must still be released
+            log_unexpected(error)
         finally:
             check_lock.release()
-        flash(message)
-        return redirect(url_for("index"), 303)
 
     @app.post("/stop", endpoint="stop")
     def stop_checks():
@@ -498,12 +512,15 @@ def create_app(test_config: dict | None = None) -> Flask:
             with check_lock:
                 run_check(settings)
         except Exception as error:  # noqa: BLE001 - nothing may stop the scheduler loop
-            try:
-                # Log only the type: an unexpected message could carry account data.
-                message = f"Unexpected error: {type(error).__name__}"
-                write_log(operation="list_domains", status=None, outcome="error", error=message)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
+            log_unexpected(error)
+
+    def log_unexpected(error: Exception) -> None:
+        try:
+            # Log only the type: an unexpected message could carry account data.
+            message = f"Unexpected error: {type(error).__name__}"
+            write_log(operation="list_domains", status=None, outcome="error", error=message)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
 
     def scheduler_loop() -> None:
         wake = threading.Event()

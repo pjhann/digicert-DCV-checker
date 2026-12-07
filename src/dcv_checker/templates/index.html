@@ -10,9 +10,9 @@
     <p>API key: {{ "set" if key_set else "not set" }}</p>
     <form id="check-form" method="post" action="{{ url_for('check') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Start now</button>
+      <button type="submit"{{ " disabled" if checking }}>Start now</button>
     </form>
-    <p id="check-status" role="status"></p>
+    <p id="check-status" role="status">{{ "Check running..." if checking }}</p>
     {% if running %}
     <p id="scheduler-status">Automatic checks: <span class="running">Running</span></p>
     <form id="stop-form" method="post" action="{{ url_for('stop') }}">

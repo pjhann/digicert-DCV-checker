@@ -2,6 +2,12 @@ import re
 from pathlib import Path
 
 COMPOSE_NPM = Path(__file__).resolve().parent.parent / "compose.npm.yaml"
+COMPOSE = COMPOSE_NPM.with_name("compose.yaml")
+
+
+def test_only_npm_compose_trusts_proxy():
+    assert re.search(r'(?m)^ +DCV_TRUST_PROXY: "1"$', COMPOSE_NPM.read_text(encoding="utf-8"))
+    assert "DCV_TRUST_PROXY" not in COMPOSE.read_text(encoding="utf-8")
 
 
 def test_npm_compose_publishes_only_proxy_ports():

@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from flask import request
 
 from dcv_checker import certcentral
 from dcv_checker.web import create_app
@@ -2229,6 +2230,56 @@ def test_log_limits_from_environment(log_file, monkeypatch):
     monkeypatch.setenv("DCV_LOG_BACKUPS", "7")
     app = create_app(config(log_file))
     assert (app.config["DCV_LOG_MAX_BYTES"], app.config["DCV_LOG_BACKUPS"]) == (1234, 7)
+
+
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [(None, False), ("0", False), ("no", False), ("1", True), ("true", True), (" TRUE ", True)],
+)
+def test_trust_proxy_from_environment(log_file, monkeypatch, value, on):
+    if value is None:
+        monkeypatch.delenv("DCV_TRUST_PROXY", raising=False)
+    else:
+        monkeypatch.setenv("DCV_TRUST_PROXY", value)
+    assert create_app(config(log_file)).config["DCV_TRUST_PROXY"] is on
+
+
+FORWARDED = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9"}
+
+
+def proxied_login(log_file, trust, headers=None):
+    """Log in through the given headers; returns the client, its Set-Cookie and remote_addr."""
+    app, client = new_client(log_file, DCV_TRUST_PROXY=trust)
+    seen = []
+    app.after_request(lambda response: seen.append(request.remote_addr) or response)
+    response = client.post(
+        "/login",
+        data={"csrf_token": app.config["CSRF_TOKEN"], "username": "admin", "password": INITIAL},
+        headers=headers,
+    )
+    assert response.location == "/"
+    (cookie,) = response.headers.getlist("Set-Cookie")
+    assert "; HttpOnly" in cookie and "; SameSite=Lax" in cookie
+    return client, cookie, seen[0]
+
+
+def test_proxy_off_ignores_forwarded_headers_and_cookie_not_secure(log_file):
+    client, cookie, addr = proxied_login(log_file, False, FORWARDED)
+    assert "Secure" not in cookie
+    assert addr == "127.0.0.1"
+    assert client.get("/").location == "/password"
+
+
+def test_proxy_on_https_header_makes_cookie_secure(log_file):
+    _, cookie, addr = proxied_login(log_file, True, FORWARDED)
+    assert "; Secure" in cookie
+    assert addr == "203.0.113.9"
+
+
+def test_proxy_on_plain_http_login_still_works(log_file):
+    client, cookie, _ = proxied_login(log_file, True)
+    assert "Secure" not in cookie
+    assert client.get("/").location == "/password"
 
 
 def test_log_tail_read_of_large_file(log_file):

@@ -15,6 +15,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, available_timezones
 
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask.sessions import SecureCookieSessionInterface
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from dcv_checker import certcentral
@@ -50,6 +52,13 @@ def positive_int(value, default: int) -> int:
     return number if number > 0 else default
 
 
+class HttpsSessionInterface(SecureCookieSessionInterface):
+    """Marks the session cookie Secure exactly when the request is HTTPS."""
+
+    def get_cookie_secure(self, app: Flask) -> bool:
+        return request.is_secure
+
+
 def create_app(test_config: dict | None = None) -> Flask:
     app = Flask(__name__)
     app.config.update(
@@ -64,12 +73,16 @@ def create_app(test_config: dict | None = None) -> Flask:
         DCV_AUTH_FILE=os.environ.get("DCV_AUTH_FILE") or "data/auth.json",
         DCV_ATTEMPTS_FILE=os.environ.get("DCV_ATTEMPTS_FILE") or "data/resubmit_attempts.json",
         DCV_SCHEDULER=True,
+        DCV_TRUST_PROXY=os.environ.get("DCV_TRUST_PROXY", "").strip().lower() in ("1", "true"),
         SECRET_KEY=secrets.token_hex(),
         CSRF_TOKEN=secrets.token_urlsafe(),
         SESSION_COOKIE_SAMESITE="Lax",
     )
     if test_config:
         app.config.update(test_config)
+    if app.config["DCV_TRUST_PROXY"]:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+    app.session_interface = HttpsSessionInterface()
     for name, default in (
         ("DCV_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES),
         ("DCV_LOG_BACKUPS", DEFAULT_LOG_BACKUPS),

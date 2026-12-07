@@ -1143,7 +1143,7 @@ def test_passwords_never_stored_in_plaintext(log_file, calls):
     post_check(app, client)
 
     text = auth_text(log_file)
-    assert set(json.loads(text)) == {"hash", "must_change"}
+    assert set(json.loads(text)) == {"hash", "must_change", "session_version"}
     for content in (text, log_file.read_text()):
         assert INITIAL not in content
         assert NEW not in content
@@ -1198,6 +1198,100 @@ def test_logout_ends_session(log_file):
     assert client.post("/logout", data=csrf(app)).status_code == 303
     assert client.get("/").location == "/login"
     assert client.get("/settings").location == "/login"
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Mocked monotonic clock; advance it by setting clock.now."""
+    clock = type("Clock", (), {"now": 1000.0})()
+    monkeypatch.setattr("dcv_checker.web.time.monotonic", lambda: clock.now)
+    return clock
+
+
+def fail_logins(app, client, count):
+    return [login(app, client, password="wrong").status_code for _ in range(count)]
+
+
+def test_tenth_failed_login_locks(log_file, clock):
+    app, client = new_client(log_file)
+
+    assert fail_logins(app, client, 9) == [401] * 9
+    response = login(app, client, password="wrong")
+
+    assert response.status_code == 429
+    assert "Too many failed attempts. Try again in 15 minutes." in response.get_data(as_text=True)
+
+
+def test_correct_password_during_lock_is_rejected(log_file, clock):
+    app, client = new_client(log_file)
+    fail_logins(app, client, 10)
+
+    assert login(app, client).status_code == 429
+    assert client.get("/").location == "/login"
+
+
+def test_login_page_shows_minutes_left_during_lock(log_file, clock):
+    app, client = new_client(log_file)
+    fail_logins(app, client, 10)
+
+    page = client.get("/login")
+    assert page.status_code == 200
+    assert "Try again in 15 minutes." in page.get_data(as_text=True)
+    clock.now += 14 * 60 + 1
+    assert "Try again in 1 minute." in client.get("/login").get_data(as_text=True)
+
+
+def test_login_unlocks_after_lock_expires(log_file, clock):
+    app, client = new_client(log_file)
+    fail_logins(app, client, 10)
+    clock.now += 15 * 60 + 1
+
+    assert "Too many" not in client.get("/login").get_data(as_text=True)
+    response = login(app, client)
+    assert response.status_code == 303
+    assert response.location == "/"
+
+
+def test_successful_login_resets_failures(log_file, clock):
+    app, client = new_client(log_file)
+
+    fail_logins(app, client, 9)
+    assert login(app, client).status_code == 303
+    assert fail_logins(app, client, 9) == [401] * 9
+
+
+def test_wrong_current_password_does_not_lock_login(log_file, clock):
+    app, client = make_client(log_file)
+
+    for _ in range(10):
+        assert change_password(app, client, current="wrong").status_code == 400
+
+    assert login(app, client, password=NEW).status_code == 303
+
+
+def test_password_change_ends_other_sessions(log_file):
+    app, client = new_client(log_file)
+    login(app, client)
+    first = json.loads(auth_text(log_file))["session_version"]
+    other = app.test_client()
+    login(app, other)
+
+    change_password(app, client)
+
+    assert json.loads(auth_text(log_file))["session_version"] != first
+    assert other.get("/").location == "/login"
+    assert client.get("/").status_code == 200
+
+
+def test_auth_file_without_session_version_allows_login(log_file):
+    auth_file = log_file.with_name("auth.json")
+    app, client = make_client(log_file)
+    data = json.loads(auth_file.read_text())
+    auth_file.write_text(json.dumps({"hash": data["hash"], "must_change": False}))
+    app, client = new_client(log_file)
+
+    assert login(app, client, password=NEW).status_code == 303
+    assert client.get("/").status_code == 200
 
 
 START = datetime(2026, 1, 1, tzinfo=UTC)

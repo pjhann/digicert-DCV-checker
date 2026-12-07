@@ -2,10 +2,12 @@
 
 import hmac
 import json
+import math
 import os
 import secrets
 import tempfile
 import threading
+import time
 import traceback
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -26,6 +28,8 @@ TIME_ZONES = sorted(available_timezones())
 TIME_ZONE_ERROR = "Unknown time zone"
 MIN_PASSWORD_LENGTH = 12
 DEFAULT_PASSWORD = "Change-me"
+LOGIN_MAX_FAILURES = 10
+LOGIN_LOCK_MINUTES = 15
 OPEN_ENDPOINTS = ("health", "login", "static")
 SCHEDULER_WAKE_SECONDS = 60
 SETTINGS_ERROR = (
@@ -79,7 +83,11 @@ def create_app(test_config: dict | None = None) -> Flask:
         return json.loads(auth_file.read_text(encoding="utf-8"))
 
     def save_auth(password: str, must_change: bool) -> None:
-        data = {"hash": generate_password_hash(password), "must_change": must_change}
+        data = {
+            "hash": generate_password_hash(password),
+            "must_change": must_change,
+            "session_version": secrets.token_hex(16),  # a new one ends every older session
+        }
         write_private(auth_file, json.dumps(data))
 
     if not auth_file.exists():
@@ -192,7 +200,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             return None
         if not session.get("logged_in"):
             return redirect(url_for("login"))
-        if load_auth()["must_change"] and request.endpoint not in ("password", "logout"):
+        auth = load_auth()
+        if session.get("session_version") != auth.get("session_version"):
+            session.clear()
+            return redirect(url_for("login"))
+        if auth["must_change"] and request.endpoint not in ("password", "logout"):
             return redirect(url_for("password"))
         return None
 
@@ -200,22 +212,52 @@ def create_app(test_config: dict | None = None) -> Flask:
     def health():
         return {"status": "ok"}
 
+    # In memory: one gunicorn worker shares it, and a restart ends every session anyway.
+    login_lock = threading.Lock()
+    login_failures = 0
+    locked_until = 0.0
+
+    def lock_message() -> str | None:
+        """The lock message while the login is locked, else None."""
+        with login_lock:
+            left = locked_until - time.monotonic()
+        if left <= 0:
+            return None
+        minutes = max(1, math.ceil(left / 60))
+        unit = "minute" if minutes == 1 else "minutes"
+        return f"Too many failed attempts. Try again in {minutes} {unit}."
+
+    def record_login(ok: bool) -> None:
+        nonlocal login_failures, locked_until
+        with login_lock:
+            login_failures = 0 if ok else login_failures + 1
+            if login_failures >= LOGIN_MAX_FAILURES:
+                login_failures = 0
+                locked_until = time.monotonic() + LOGIN_LOCK_MINUTES * 60
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
-        error = None
+        locked = lock_message()
+        error, status = locked, 200
         if request.method == "POST":
             check_csrf()
-            username = request.form.get("username", "").encode()
-            user_ok = hmac.compare_digest(username, app.config["DCV_ADMIN_USER"].encode())
-            password_ok = check_password_hash(load_auth()["hash"], request.form.get("password", ""))
-            if user_ok and password_ok:
-                session.clear()
-                session["logged_in"] = True
-                return redirect(url_for("index"), 303)
-            error = "Invalid username or password"
+            if not locked:  # while locked the password is never checked
+                username = request.form.get("username", "").encode()
+                user_ok = hmac.compare_digest(username, app.config["DCV_ADMIN_USER"].encode())
+                auth = load_auth()
+                password_ok = check_password_hash(auth["hash"], request.form.get("password", ""))
+                record_login(user_ok and password_ok)
+                if user_ok and password_ok:
+                    session.clear()
+                    session["logged_in"] = True
+                    session["session_version"] = auth.get("session_version")
+                    return redirect(url_for("index"), 303)
+                locked = lock_message()  # this failure may have started the lock
+                error = locked or "Invalid username or password"
+            status = 429 if locked else 401
         return render_template(
             "login.html", csrf_token=app.config["CSRF_TOKEN"], error=error
-        ), 401 if error else 200
+        ), status
 
     @app.route("/password", methods=["GET", "POST"])
     def password():
@@ -234,6 +276,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 error = "New password must differ from the current one"
             else:
                 save_auth(new, must_change=False)
+                session["session_version"] = load_auth()["session_version"]
                 flash("Password changed")
                 return redirect(url_for("index"), 303)
         return render_template(
